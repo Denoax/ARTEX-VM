@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="web/public/logo.svg" width="84" alt="ARTEX logo" />
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/banner/artex-kali-vm-still.webp"><img src="docs/assets/banner/artex-kali-vm.webp" alt="ARTEX — Kali VM" width="100%"></picture>
 
 # ARTEX Isolated VM
 
