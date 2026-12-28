@@ -69,7 +69,7 @@ export function VmWorkspaceBanner({ controllerOnly = false }: { controllerOnly?:
       <div className="flex flex-wrap items-start justify-between gap-4 bg-primary/5 px-5 py-5 sm:px-6">
         <div className="min-w-0 max-w-2xl">
           <p className="flex items-center gap-2 font-semibold text-primary text-xs uppercase tracking-wider">
-            <MonitorIcon aria-hidden="true" className="size-4" /> VM workspace
+            <MonitorIcon aria-hidden="true" className="size-4" /> ARTEX Isolated VM
           </p>
           <h2 id="vm-workspace-title" className="mt-2 font-semibold text-xl tracking-tight sm:text-2xl">
             {vm?.name || "Virtual machine workspace"}

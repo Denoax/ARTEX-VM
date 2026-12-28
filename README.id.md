@@ -25,7 +25,7 @@ dan setiap temuan tetap terikat pada aset dan lalu lintas HTTP yang membuktikann
 
 ---
 
-> Terjemahan bahasa Indonesia dari [README.md](README.md). Versi bahasa Inggris adalah rujukan resmi jika ada perbedaan.
+> Terjemahan bahasa Indonesia dari [UPSTREAM_README.md](UPSTREAM_README.md). Versi bahasa Inggris adalah rujukan resmi jika ada perbedaan.
 
 ARTEX adalah platform uji penetrasi yang di-host sendiri dan digerakkan LLM. Ini bukan wrapper chat di atas
 scanner: planner memecah tujuan menjadi intent, worker mengeksekusinya dengan tool sungguhan, dan
@@ -1265,7 +1265,7 @@ Repository ini adalah kelanjutan komunitas ARTEX yang aktif dipelihara, awalnya 
 
 ## Lisensi dan disclaimer
 
-> Terjemahan ini hanya untuk kemudahan. Teks lisensi dan disclaimer resmi adalah versi bahasa Inggris di [README.md](README.md) dan [LICENSE](LICENSE).
+> Terjemahan ini hanya untuk kemudahan. Teks lisensi dan disclaimer resmi adalah versi bahasa Inggris di [UPSTREAM_README.md](UPSTREAM_README.md) dan [LICENSE](LICENSE).
 
 ### Lisensi open source
 

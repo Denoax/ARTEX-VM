@@ -1,6 +1,8 @@
-# ARTEX VM workspace
+# ARTEX Isolated VM
 
-This example runs two ARTEX dashboards. The host dashboard at `http://localhost:8787` is a controller for one configured libvirt VM. The guest dashboard is served inside that VM and reaches the host browser through a loopback TCP/VSOCK relay, normally at `http://localhost:18787`. The model server uses host compute; the guest ARTEX process edits files and runs commands inside the VM.
+This opt-in setup runs two ARTEX dashboards. The host dashboard at `http://localhost:8787` controls power for one configured libvirt VM. The guest dashboard runs inside that VM and reaches the host browser through a loopback TCP/VSOCK relay, normally at `http://localhost:18787`. The model server uses host compute; the guest ARTEX process edits files and runs commands inside the VM. Use these steps in place of the standard Docker quick start when you want the VM boundary.
+
+For a visual tour of the screens, trust boundaries, and implementation choices, see [How ARTEX Isolated VM works](vm-workspace-architecture.md).
 
 ```mermaid
 flowchart LR
@@ -10,7 +12,8 @@ flowchart LR
     Browser -->|18787, guest login| HostUI[Host UI relay]
     HostUI -->|VSOCK| GuestUI[Guest ARTEX]
     GuestUI -->|file and shell tools| GuestDisk[Guest disk and processes]
-    GuestUI -->|loopback model relay + VSOCK| HostModel[Host model relay]
+    GuestUI -->|local model HTTP| GuestModel[Guest model relay]
+    GuestModel -->|VSOCK| HostModel[Host model relay]
     HostModel -->|authenticated loopback HTTP| Inference[Local model server on host]
 ```
 
@@ -20,7 +23,7 @@ The guest login uses the **same username and password as its Linux admin account
 
 - A Linux host with Virtual Machine Manager, libvirt `qemu:///session`, Python 3, `virsh`, Docker Compose, `xorriso`, and a local OpenAI-compatible model server. The VM must support virtio VSOCK.
 - A Debian-family guest with Python 3, `sudo` (including `visudo`), PostgreSQL, `postgresql-common` (`pg_lsclusters`), and `qemu-guest-agent` installed before removing the guest network interface. Keep a terminal available in Virtual Machine Manager for password setup.
-- A Linux ARTEX executable from the same checkout as this example. Build one with the repository's [single-binary instructions](../README.md#option-4-build-the-single-binary-from-source), or use a matching release binary.
+- A Linux ARTEX executable from the same checkout as this example. Build one with the repository's [single-binary instructions](../UPSTREAM_README.md#option-4-build-the-single-binary-from-source), or use a matching release binary.
 - One VM controlled by the same unprivileged host user that runs Virtual Machine Manager. These examples use `qemu:///session`. Other libvirt URIs need equivalent access and must be configured consistently in the helper and relays.
 
 ## 1. Prepare the VM in Virtual Machine Manager
