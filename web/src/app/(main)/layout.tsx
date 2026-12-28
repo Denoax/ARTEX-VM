@@ -4,7 +4,11 @@ import type { ReactNode } from "react";
 import * as React from "react";
 
 import { AppSidebar } from "@/app/(main)/_components/sidebar/app-sidebar";
+import { VmWorkspaceBanner } from "@/app/(main)/dashboard/vm-workspace-banner";
+import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { api } from "@/lib/api";
+import { signOut } from "@/lib/api-fetch";
 import { auth } from "@/lib/auth";
 import { getClientCookie } from "@/lib/cookie.client";
 import {
@@ -33,9 +37,27 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
   // disables. No token → bounce to /login; render nothing until confirmed so no
   // protected UI (or its API calls) flashes for a logged-out visitor.
   const [authed, setAuthed] = React.useState(false);
+  const [controllerOnly, setControllerOnly] = React.useState<boolean | null>(null);
+  const [healthError, setHealthError] = React.useState(false);
   React.useEffect(() => {
+    let active = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     if (auth.getToken()) {
       setAuthed(true);
+      const checkMode = () => {
+        api.health()
+          .then((health) => {
+            if (!active) return;
+            setControllerOnly(health.controller_only === true);
+            setHealthError(false);
+          })
+          .catch(() => {
+            if (!active) return;
+            setHealthError(true);
+            retry = setTimeout(checkMode, 3000);
+          });
+      };
+      checkMode();
     } else {
       // When the client-side guard sees a logged-out state, the cookie must be cleared too: otherwise proxy.ts, going
       // by "cookie exists" alone, would bounce us from /login back to the main UI and ping-pong with this guard
@@ -43,6 +65,10 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
       auth.clearToken();
       window.location.href = "/login";
     }
+    return () => {
+      active = false;
+      if (retry) clearTimeout(retry);
+    };
   }, []);
 
   const defaultOpen = typeof document === "undefined" ? true : getClientCookie("sidebar_state") !== "false";
@@ -58,6 +84,31 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
   );
 
   if (!authed) return null;
+  if (controllerOnly === null) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center text-sm text-muted-foreground">
+        {healthError ? "ARTEX is unavailable. Retrying…" : "Checking ARTEX…"}
+      </div>
+    );
+  }
+
+  if (controllerOnly) {
+    return (
+      <div className="min-h-dvh bg-background">
+        <header className="flex items-center justify-between border-b px-6 py-4">
+          <span className="text-sm font-semibold">ARTEX · VM controller</span>
+          <Button size="sm" variant="outline" onClick={() => void signOut()}>Sign out</Button>
+        </header>
+        <main className="mx-auto flex max-w-5xl flex-col gap-4 p-6">
+          <div>
+            <h1 className="text-xl font-semibold">VM workspace</h1>
+            <p className="mt-1 text-sm text-muted-foreground">Manage the guest from this host dashboard.</p>
+          </div>
+          <VmWorkspaceBanner controllerOnly />
+        </main>
+      </div>
+    );
+  }
 
   return (
     <SidebarProvider

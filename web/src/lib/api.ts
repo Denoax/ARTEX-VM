@@ -394,6 +394,9 @@ export type TaskJepaView = {
 type ProfileReload = { active_profile_reload?: "applied" | "inactive" | "failed" };
 
 export const api = {
+  vmWorkspaceStatus: () => http<{ enabled: boolean; name?: string; state?: string; running: boolean; guest_url?: string }>("/vm/workspace", { cache: "no-store" }),
+  vmWorkspacePower: (action: "start" | "shutdown" | "force_off") =>
+    post<{ enabled: boolean; name: string; state: string; running: boolean; guest_url?: string }>("/vm/workspace/power", { action }),
   previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
   // Backend application version (injected via ldflags at release, default "dev").
   // build.commit fills in the source revision for local builds, so the top bar
@@ -412,6 +415,7 @@ export const api = {
         modified?: boolean;
       };
       latest_version?: string;
+      controller_only?: boolean;
       isolation?: { mode: "isolated" | "degraded"; reason?: string };
     }>("/health"),
   targetGatePosture: (signal?: AbortSignal) =>
@@ -423,7 +427,7 @@ export const api = {
     }>("/target-gate/posture", { signal }),
 
   // ---- auth ----
-  authStatus: () => get<{ initialized: boolean }>("/auth/status"),
+  authStatus: () => get<{ initialized: boolean; username?: string }>("/auth/status"),
   login: (username: string, password: string) => post<{ token: string }>("/auth/login", { username, password }),
   initPassword: (password: string, setupToken: string) =>
     post<{ token: string }>("/auth/init", { password, setup_token: setupToken }),

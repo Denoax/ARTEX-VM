@@ -14,6 +14,8 @@ const (
 	// AuthPassword is a session token from a password login or the first-time
 	// setup, backed by a user_sessions row.
 	AuthPassword AuthMethod = "password"
+	// AuthPAM is a guest Linux account verified by the opt-in local PAM bridge.
+	AuthPAM AuthMethod = "pam"
 	// AuthLegacyToken is a token from a release before session rows. It has
 	// no session id, so logout cannot revoke it (legacyTokenOK).
 	AuthLegacyToken AuthMethod = "legacy_token"
@@ -102,8 +104,8 @@ type meResponse struct {
 }
 
 // GET /api/me — the signed-in user of the request's session: user id, user
-// name, how the session was signed in ("password", or "legacy_token" for a
-// token from before session rows) and when its token was issued and expires.
+// name, how the session was signed in ("password", "pam", or "legacy_token"
+// for a token from before session rows) and when its token was issued and expires.
 // The session id and the token are never returned. Without a valid session
 // requireAuth answers 401, and 503 when the session store cannot be read.
 // The answer is not cached (Cache-Control: no-store).

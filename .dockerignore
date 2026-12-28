@@ -49,3 +49,14 @@ benchmark-results
 .claude
 .playwright-mcp
 .playwright-cli
+**/__pycache__
+**/*.pyc
+/examples/vm-workspace/**/*.iso
+/examples/vm-workspace/**/*.qcow2
+/examples/vm-workspace/**/*.gguf
+/examples/vm-workspace/**/*.key
+/examples/vm-workspace/**/config.local.*
+/examples/vm-workspace/**/host.env
+/examples/vm-workspace/**/guest.json
+/examples/vm-workspace/**/guest-admin-password
+/examples/vm-workspace/**/host-dashboard-password

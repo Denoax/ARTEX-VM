@@ -186,6 +186,14 @@ func run() int {
 	if *exportEgressGuardScope {
 		return runExportEgressGuardScope(*exportEgressGuardTasks, os.Stdout)
 	}
+	controllerOnly := envBool("ARTEX_VM_CONTROLLER_ONLY", false)
+	if controllerOnly {
+		if !filepath.IsAbs(os.Getenv("ARTEX_VM_CONTROL_SOCKET")) {
+			slog.Error("[vm] controller mode requires an absolute ARTEX_VM_CONTROL_SOCKET")
+			return 1
+		}
+		*proxy = ""
+	}
 
 	// hand the build version and source revision to the server package so
 	// GET /api/health can report them to the frontend top bar.
@@ -269,38 +277,41 @@ func run() int {
 
 	// Agent processes run as the executor identity, never as the server's root (see
 	// server/execpriv.go). An explicit option that cannot be applied stops the start.
-	priv, err := server.ResolveExecPrivilege(*execUID, *execGID, flagWasSet("exec-uid") || flagWasSet("exec-gid"))
-	if err != nil {
-		slog.Error("[config] resolve exec privilege failed", "err", err)
-		return 1
-	}
-	if err := server.PrepareExecPrivilege(&priv, *dataDir, config.KeyDir(), config.Path()); err != nil {
-		slog.Error("[config] prepare exec privilege failed", "err", err)
-		return 1
-	}
-	if err := server.InstallBashShim(priv); err != nil {
-		slog.Error("[config] install bash shim failed", "err", err)
-		return 1
-	}
-	// Tighten an existing key directory before running the isolation self-test:
-	// a host bind mount (typically 0755) masks the image's 0700.
-	// The transcripts and noa archives (whole conversations) too: Norma leaves
-	// them 0755/0644, readable by the executor.
-	keyLockErr := errors.Join(server.LockDownKeyDir(keyDir), server.LockDownCAKey(*dataDir), server.LockDownPrivateDataDirs(*dataDir))
-	// Before the stores open and any agent runs: check that the isolation above holds
-	// (server/isolation.go). Startup is fail-closed unless ARTEX_ALLOW_UNISOLATED=1
-	// (or -dev-insecure-no-isolation) is explicitly set.
-	selfTest := server.IsolationSelfTest(priv, server.IsolationTargets{
-		DataDir: *dataDir, KeyDir: keyDir, ConfigPath: cfgPath, SkillDir: skillDir, DSN: dsn,
-	})
-	if keyLockErr != nil {
-		selfTest = errors.Join(keyLockErr, selfTest)
-	}
-	allowUnisolated := server.AllowUnisolatedFromEnv() || *devNoIsolation
-	isolation, err := server.EnforceIsolation(runtime.GOOS, priv, selfTest, allowUnisolated)
-	if err != nil {
-		slog.Error("[config] enforce isolation failed", "err", err)
-		return 1
+	var priv server.ExecPrivilege
+	var isolation server.IsolationStatus
+	if controllerOnly {
+		if err := server.LockDownKeyDir(keyDir); err != nil {
+			slog.Error("[config] key directory lock failed", "err", err)
+			return 1
+		}
+	} else {
+		// Normal agent mode prepares the executor and checks its isolation.
+		priv, err = server.ResolveExecPrivilege(*execUID, *execGID, flagWasSet("exec-uid") || flagWasSet("exec-gid"))
+		if err != nil {
+			slog.Error("[config] resolve exec privilege failed", "err", err)
+			return 1
+		}
+		if err := server.PrepareExecPrivilege(&priv, *dataDir, config.KeyDir(), config.Path()); err != nil {
+			slog.Error("[config] prepare exec privilege failed", "err", err)
+			return 1
+		}
+		if err := server.InstallBashShim(priv); err != nil {
+			slog.Error("[config] install bash shim failed", "err", err)
+			return 1
+		}
+		keyLockErr := errors.Join(server.LockDownKeyDir(keyDir), server.LockDownCAKey(*dataDir), server.LockDownPrivateDataDirs(*dataDir))
+		selfTest := server.IsolationSelfTest(priv, server.IsolationTargets{
+			DataDir: *dataDir, KeyDir: keyDir, ConfigPath: cfgPath, SkillDir: skillDir, DSN: dsn,
+		})
+		if keyLockErr != nil {
+			selfTest = errors.Join(keyLockErr, selfTest)
+		}
+		allowUnisolated := server.AllowUnisolatedFromEnv() || *devNoIsolation
+		isolation, err = server.EnforceIsolation(runtime.GOOS, priv, selfTest, allowUnisolated)
+		if err != nil {
+			slog.Error("[config] enforce isolation failed", "err", err)
+			return 1
+		}
 	}
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -317,7 +328,12 @@ func run() int {
 		slog.Info("[telemetry] OpenTelemetry trace export enabled")
 	}
 
-	mgr, err := server.NewManager(*dataDir, *proxy)
+	var mgr *server.Manager
+	if controllerOnly {
+		mgr, err = server.NewControllerManager(*dataDir)
+	} else {
+		mgr, err = server.NewManager(*dataDir, *proxy)
+	}
 	if err != nil {
 		log.Fatalf("open stores: %v", err)
 	}
@@ -325,39 +341,48 @@ func run() int {
 
 	// This log is a startup snapshot. The operator UI reads current posture through
 	// the authenticated API, so later task changes never rely on this old count.
-	postureCheck := server.SecurityPostureCheck{EgressMode: os.Getenv("EGRESS_MODE")}
-	postureCtx, cancelPostureRead := context.WithTimeout(ctx, 5*time.Second)
-	posture, postureErr := mgr.PG().GetTargetGatePosture(postureCtx)
-	cancelPostureRead()
-	if postureErr != nil {
-		postureCheck.TargetGatePostureUnavailable = true
-	} else {
-		postureCheck.UngatedActiveTasks = posture.UngatedUnfinishedTasks
-		postureCheck.TargetGateOptedOut = posture.ExplicitOptOutTasks > 0
-	}
-	server.LogSecurityStartupWarnings(postureCheck)
-
-	sandboxCfg, err := sandbox.PanelConfigFromEnv()
-	if err != nil {
-		slog.Error("[sandbox] invalid configuration", "err", err)
-		return 1
-	}
-	var sandboxClient server.SandboxClient
-	if sandboxCfg.Mode == sandbox.ModeRequired {
-		sandboxClient = sandbox.NewClient(sandboxCfg.RunnerURL, sandboxCfg.RunnerToken)
-		hctx, hcancel := context.WithTimeout(ctx, 5*time.Second)
-		h, herr := sandboxClient.Health(hctx)
-		hcancel()
-		if herr != nil || !h.OK || !h.Docker {
-			slog.Warn("[sandbox] ARTEX_SANDBOX=required: runner is currently unavailable; tasks will be refused until artex-runner is healthy", "runner_url", sandboxCfg.RunnerURL, "err", herr)
+	if !controllerOnly {
+		postureCheck := server.SecurityPostureCheck{EgressMode: os.Getenv("EGRESS_MODE")}
+		postureCtx, cancelPostureRead := context.WithTimeout(ctx, 5*time.Second)
+		posture, postureErr := mgr.PG().GetTargetGatePosture(postureCtx)
+		cancelPostureRead()
+		if postureErr != nil {
+			postureCheck.TargetGatePostureUnavailable = true
 		} else {
-			slog.Info("[sandbox] ARTEX_SANDBOX=required: connected to artex-runner", "runner_url", sandboxCfg.RunnerURL, "workers", h.Workers, "version", h.Version)
+			postureCheck.UngatedActiveTasks = posture.UngatedUnfinishedTasks
+			postureCheck.TargetGateOptedOut = posture.ExplicitOptOutTasks > 0
 		}
-	} else {
-		server.LogSandboxOffBanner()
+		server.LogSecurityStartupWarnings(postureCheck)
 	}
 
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithFrameAncestors(frameAncestors), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserHeaded(*sharedBrowserHeaded), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
+	var sandboxCfg sandbox.PanelConfig
+	var sandboxClient server.SandboxClient
+	if !controllerOnly {
+		sandboxCfg, err = sandbox.PanelConfigFromEnv()
+		if err != nil {
+			slog.Error("[sandbox] invalid configuration", "err", err)
+			return 1
+		}
+		if sandboxCfg.Mode == sandbox.ModeRequired {
+			sandboxClient = sandbox.NewClient(sandboxCfg.RunnerURL, sandboxCfg.RunnerToken)
+			hctx, hcancel := context.WithTimeout(ctx, 5*time.Second)
+			h, herr := sandboxClient.Health(hctx)
+			hcancel()
+			if herr != nil || !h.OK || !h.Docker {
+				slog.Warn("[sandbox] ARTEX_SANDBOX=required: runner is currently unavailable; tasks will be refused until artex-runner is healthy", "runner_url", sandboxCfg.RunnerURL, "err", herr)
+			} else {
+				slog.Info("[sandbox] ARTEX_SANDBOX=required: connected to artex-runner", "runner_url", sandboxCfg.RunnerURL, "workers", h.Workers, "version", h.Version)
+			}
+		} else {
+			server.LogSandboxOffBanner()
+		}
+	}
+
+	opts := []server.Option{server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithFrameAncestors(frameAncestors), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserHeaded(*sharedBrowserHeaded), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode)}
+	if controllerOnly {
+		opts = append(opts, server.WithVMControllerOnly())
+	}
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, opts...)
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.

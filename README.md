@@ -394,6 +394,10 @@ worker remains confined to the intent it claimed.
 > Requires **PostgreSQL**; exploration requires an **LLM** (`ANTHROPIC_API_KEY` or
 > `OPENAI_API_KEY`, also configurable in the UI).
 
+For a VM-based coding workspace, see the [ARTEX VM workspace guide](docs/vm-workspace.md).
+It keeps file edits and command execution inside a Virtual Machine Manager guest, uses a
+local model server on the host, and adds a host dashboard for VM power control.
+
 ### Option 1: one-click install script (recommended)
 
 ```bash

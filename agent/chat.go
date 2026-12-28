@@ -84,6 +84,12 @@ func (c *ChatAgent) SetGuard(g *guard.Guard) { c.guard = g }
 // agent's system prompt. Mirrors artifactSpec but without pentest-specific
 // wording ("payload", "capture response bodies") that would be odd in a general assistant.
 func chatWorkDirSpec(workDir string) string {
+	// The guest uses the VM itself as the execution boundary. File tools remain
+	// confined to the conversation directory, while Bash can work with paths
+	// elsewhere in the guest when the operator requests them.
+	if os.Getenv("ARTEX_GUEST_FULL_VM_TOOLS") == "1" {
+		return "\n\n**Guest working directory**: " + workDir + " is the default CWD for this conversation. Relative file paths land here. Read, Write, and Edit file tools are confined to this directory. When the operator requests a path elsewhere inside the guest VM, use Bash with that absolute guest path."
+	}
 	return "\n\n**File output rules**: whenever you need to write a file, write it to the working directory " + workDir + " (this is the default CWD — relative paths land here, and you may also use this absolute path) — do not write to /tmp or other absolute paths."
 }
 

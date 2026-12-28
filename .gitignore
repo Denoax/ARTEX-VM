@@ -82,3 +82,15 @@ benchmark-results/
 
 # ignore local docker compose override
 /docker-compose.override.yml
+
+# VM workspace local media, models and credentials. Keep generated assets outside
+# the checkout when possible; these patterns guard common accidental copies.
+/examples/vm-workspace/**/*.iso
+/examples/vm-workspace/**/*.qcow2
+/examples/vm-workspace/**/*.gguf
+/examples/vm-workspace/**/*.key
+/examples/vm-workspace/**/config.local.*
+/examples/vm-workspace/**/host.env
+/examples/vm-workspace/**/guest.json
+/examples/vm-workspace/**/guest-admin-password
+/examples/vm-workspace/**/host-dashboard-password

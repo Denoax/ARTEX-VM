@@ -795,6 +795,33 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	return m, nil
 }
 
+// NewControllerManager opens only the auth database and key material needed by
+// the host VM controller. It does not create a recording proxy, load tasks, or
+// start model/traffic background services.
+func NewControllerManager(dir string) (*Manager, error) {
+	disableNormaRipgrepInstall()
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	dsn, source, err := pgdb.DSN()
+	if err != nil {
+		return nil, err
+	}
+	log.Printf("[pg] database config source: %s", source)
+	pg, err := pgdb.Open(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if err := pg.InitSecrets(config.KeyDir()); err != nil {
+		pg.Close()
+		return nil, fmt.Errorf("secrets at rest: %w", err)
+	}
+	return &Manager{dir: dir, pg: pg, assets: pg.Assets(), tasks: map[string]*Task{}}, nil
+}
+
 // TrafficEnabled reports whether traffic capture is on (defaultTrafficCapture
 // while no value is saved). When off, no proxy/traffic tools/prompt are injected
 // into agents (nothing is recorded).

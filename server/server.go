@@ -69,10 +69,11 @@ type Server struct {
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
-	execPriv      ExecPrivilege // identity agent processes run under; zero keeps the server's own
-	isolation     IsolationStatus
-	sandboxMode   string
-	sandboxClient SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
+	execPriv       ExecPrivilege // identity agent processes run under; zero keeps the server's own
+	isolation      IsolationStatus
+	sandboxMode    string
+	sandboxClient  SandboxClient // result of the startup isolation self-test (isolation.go); zero when not run
+	controllerOnly bool          // host dashboard may authenticate and control its configured VM, but cannot run agents
 
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
 
@@ -99,6 +100,9 @@ type Server struct {
 	// limits session row reads and last_seen_at writes.
 	sessions  sessionStore
 	sessCache sessionCache
+	// Optional guest-only PAM bridge. Empty fields keep the existing local login.
+	pamAdminUser string
+	pamSocket    string
 
 	// Test-only seams for the model URL guard (pgListModels, testLLM). All remain zero/nil in
 	// production (strict public-only default; only exact host:port entries in
@@ -284,6 +288,12 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
+	s.pamAdminUser = strings.TrimSpace(os.Getenv("ARTEX_PAM_ADMIN_USER"))
+	s.pamSocket = strings.TrimSpace(os.Getenv("ARTEX_PAM_SOCKET"))
+	if (s.pamAdminUser == "") != (s.pamSocket == "") ||
+		(s.pamAdminUser != "" && (!possibleUsername(s.pamAdminUser) || strings.EqualFold(s.pamAdminUser, artexUsername) || !filepath.IsAbs(s.pamSocket))) {
+		log.Fatal("[auth] ARTEX_PAM_ADMIN_USER and an absolute ARTEX_PAM_SOCKET are required together; the PAM user must not be ARTEX")
+	}
 	if m != nil && m.pg != nil && m.traffic != nil {
 		m.pg.SetDecoyTrafficChecker(m.traffic.SuspectedDecoys)
 	}
@@ -297,10 +307,21 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			s.pauseTaskForTargetHealth(ev)
 		})
 	}
-	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	for _, o := range opts {
 		o(s)
 	}
+	if s.controllerOnly {
+		// Do not load a model, wire tools, restore tasks, or start schedulers.
+		// The route table below exposes only auth and fixed-VM power control.
+		s.initSetupToken()
+		s.loadPasswordVersion()
+		if s.scrubSecrets {
+			ScrubSecretEnv()
+		}
+		log.Printf("[vm] host controller mode: agent execution and task scheduling disabled")
+		return s
+	}
+	s.llmHealth, s.llmHealthSync = newLLMHealthRegistry(ctx, m.pg)
 	if s.sharedBrowserOn && s.sharedBrowserHeaded && strings.TrimSpace(os.Getenv("DISPLAY")) == "" {
 		log.Fatalf("[browser] %v", errSharedBrowserHeadedNoDisplay)
 	}
@@ -1141,6 +1162,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
 	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
 	s.handle(mux, "GET /api/me", perm.Authenticated, s.me)
+	s.handle(mux, "GET /api/vm/workspace", perm.Authenticated, s.vmWorkspaceStatus)
+	s.handle(mux, "POST /api/vm/workspace/power", perm.Authenticated, s.vmWorkspacePower)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
@@ -1502,7 +1525,27 @@ func (s *Server) apiRoutes() *apiMux {
 }
 
 func (s *Server) Handler() http.Handler {
+	if s.controllerOnly {
+		return s.handlerFor(s.controllerRoutes())
+	}
 	return s.handlerFor(s.apiRoutes())
+}
+
+// controllerRoutes is intentionally small. The host panel has no task, chat,
+// workspace, LLM, or custom-tool endpoint in controller mode.
+func (s *Server) controllerRoutes() *apiMux {
+	mux := newAPIMux()
+	s.handle(mux, "GET /api/auth/status", perm.Public, s.authStatus)
+	s.handle(mux, "POST /api/auth/init", perm.Public, s.authInit)
+	s.handle(mux, "POST /api/auth/login", perm.Public, s.authLogin)
+	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
+	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
+	s.handle(mux, "GET /api/me", perm.Authenticated, s.me)
+	s.handle(mux, "GET /api/health", perm.Public, s.health)
+	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
+	s.handle(mux, "GET /api/vm/workspace", perm.Authenticated, s.vmWorkspaceStatus)
+	s.handle(mux, "POST /api/vm/workspace/power", perm.Authenticated, s.vmWorkspacePower)
+	return mux
 }
 
 // handlerFor builds the production handler around an API mux. Handler uses
@@ -1540,10 +1583,17 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 // preferences panel reads the version, and sends its token.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.authenticate(r); err != nil {
-		writeJSON(w, 200, map[string]any{"ok": true})
+		out := map[string]any{"ok": true}
+		if s.controllerOnly {
+			out["controller_only"] = true
+		}
+		writeJSON(w, 200, out)
 		return
 	}
 	out := map[string]any{"ok": true, "service": "artex", "version": BuildVersion, "build": currentBuildInfo(BuildVersion, BuildCommit)}
+	if s.controllerOnly {
+		out["controller_only"] = true
+	}
 	// The web UI shows a banner on every page for a degraded isolation (isolation.go).
 	if s.isolation.Mode != "" {
 		out["isolation"] = s.isolation

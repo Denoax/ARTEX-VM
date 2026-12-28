@@ -1,0 +1,12 @@
+[Unit]
+Description=ARTEX fixed-VM dashboard VSOCK relay
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/artex-vm/host.env
+ExecStart=/usr/bin/python3 %h/.local/libexec/artex-vm/relay.py host-ui --vm-name ${ARTEX_VM_NAME} --vm-uuid ${ARTEX_VM_UUID} --libvirt-uri ${ARTEX_VM_LIBVIRT_URI} --vsock-port ${ARTEX_UI_VSOCK_PORT} --tcp-port ${ARTEX_UI_TCP_PORT}
+UMask=0077
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

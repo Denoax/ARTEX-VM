@@ -24,6 +24,7 @@ const (
 	UserSourceSAML  = "saml"
 	UserSourceLDAP  = "ldap"
 	UserSourceSCIM  = "scim"
+	UserSourcePAM   = "pam"
 )
 
 var (

@@ -1,0 +1,13 @@
+# Opt-in controller mode for a host panel that powers one VM. Set
+# ARTEX_VM_CONTROL_HOST_DIR to the directory containing the helper socket.
+# Use with: docker compose -f docker-compose.yml -f docker-compose.vm.yml up -d
+services:
+  artex:
+    environment:
+      ARTEX_VM_CONTROLLER_ONLY: "1"
+      ARTEX_VM_CONTROL_SOCKET: /run/artex-vm-control/control.sock
+      ARTEX_VM_GUEST_URL: ${ARTEX_VM_GUEST_URL:-http://localhost:18787}
+    volumes:
+      - ${ARTEX_VM_CONTROL_HOST_DIR:?Set ARTEX_VM_CONTROL_HOST_DIR to the VM helper socket directory}:/run/artex-vm-control:ro
+  artex-runner:
+    profiles: [normal-agent-runner]

@@ -1,0 +1,12 @@
+[Unit]
+Description=ARTEX fixed-VM model VSOCK relay
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/artex-vm/host.env
+ExecStart=/usr/bin/python3 %h/.local/libexec/artex-vm/relay.py host-model --vm-name ${ARTEX_VM_NAME} --vm-uuid ${ARTEX_VM_UUID} --libvirt-uri ${ARTEX_VM_LIBVIRT_URI} --model-host ${ARTEX_MODEL_HOST} --model-port ${ARTEX_MODEL_PORT} --model-key-file ${ARTEX_MODEL_KEY_FILE} --vsock-port ${ARTEX_MODEL_VSOCK_PORT}
+UMask=0077
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

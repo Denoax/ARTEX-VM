@@ -31,6 +31,7 @@ import { useActiveCompany } from "@/stores/company/company-store";
 
 import { dashboardPageReducer, initialDashboardPageState } from "./_state/dashboard-page.reducer";
 import { dailyTokensNew, dailyTokensOld, firstTokenDay } from "./_state/token-chart";
+import { VmWorkspaceBanner } from "./vm-workspace-banner";
 
 // ── chart constants ───────────────────────────────────────────────────────────
 
@@ -447,6 +448,8 @@ export default function DashboardPage() {
           <p className="text-xs text-muted-foreground">{t("System-wide status · live refresh")}</p>
         </div>
       </div>
+
+      <VmWorkspaceBanner />
 
       {/* ── Row 1: 5 stat cards ── */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">

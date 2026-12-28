@@ -1,0 +1,12 @@
+[Unit]
+Description=ARTEX fixed-VM power control
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/artex-vm/host.env
+ExecStart=/usr/bin/python3 %h/.local/libexec/artex-vm/vm_control.py
+UMask=0077
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

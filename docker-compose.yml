@@ -62,8 +62,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      artex-runner:
-        condition: service_healthy
     networks:
       - default
       - runner-net
@@ -97,6 +95,9 @@ services:
       ARTEX_LLM_STREAM_IDLE_TIMEOUT: ${ARTEX_LLM_STREAM_IDLE_TIMEOUT:-}
       # Exact host:port list the model-list fetch may reach on private addresses (e.g. host.docker.internal:11434 for Ollama).
       ARTEX_LLM_PRIVATE_ENDPOINTS: ${ARTEX_LLM_PRIVATE_ENDPOINTS:-}
+      ARTEX_VM_CONTROL_SOCKET: ${ARTEX_VM_CONTROL_SOCKET:-}
+      ARTEX_VM_CONTROLLER_ONLY: ${ARTEX_VM_CONTROLLER_ONLY:-}
+      ARTEX_VM_GUEST_URL: ${ARTEX_VM_GUEST_URL:-}
       ARTEX_NOTIFY_PRIVATE_ENDPOINTS: ${ARTEX_NOTIFY_PRIVATE_ENDPOINTS:-}
       ARTEX_ADB_ENDPOINTS: ${ARTEX_ADB_ENDPOINTS:-}
       ARTEX_ADB_SERIAL: ${ARTEX_ADB_SERIAL:-}

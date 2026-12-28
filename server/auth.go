@@ -214,7 +214,8 @@ const (
 // Two changes in the same second get different versions, so a cutoff based on
 // the issued-at second cannot leave the older token valid.
 type sessionClaims struct {
-	Pwd int64 `json:"pwd"`
+	Pwd            int64  `json:"pwd"`
+	PAMFingerprint string `json:"pam_fingerprint,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -222,12 +223,17 @@ type sessionClaims struct {
 // password version and to the session row jti, expiring at exp. Only
 // issueSession calls it, after creating that row. A token without a jti or a
 // subject is refused here, so no new token can skip the session row.
-func signSessionJWT(key []byte, version int64, jti, sub string, exp time.Time) (string, error) {
+func signSessionJWT(key []byte, version int64, jti, sub string, exp time.Time, pamFingerprint ...string) (string, error) {
 	if jti == "" || sub == "" {
 		return "", errors.New("session token without a session id or user")
 	}
+	fingerprint := ""
+	if len(pamFingerprint) > 0 {
+		fingerprint = pamFingerprint[0]
+	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, sessionClaims{
-		Pwd: version,
+		Pwd:            version,
+		PAMFingerprint: fingerprint,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    jwtIssuer,
 			Audience:  jwt.ClaimStrings{jwtAudience},
@@ -310,12 +316,28 @@ func (s *Server) principalForToken(ctx context.Context, token string) (Principal
 	if !ok || claims.IssuedAt == nil {
 		return Principal{}, errInvalidSession
 	}
+	// Guest PAM mode has exactly one web identity, the Linux admin account.
+	// Reject old local-password sessions if this mode is enabled later.
+	if s.pamEnabled() && (claims.Subject != s.pamAdminUser || claims.PAMFingerprint == "" || claims.ID == "") {
+		return Principal{}, errInvalidSession
+	}
+	if claims.PAMFingerprint != "" && (!s.pamEnabled() || claims.Subject != s.pamAdminUser || claims.ID == "") {
+		return Principal{}, errInvalidSession
+	}
+	if s.pamEnabled() && claims.Subject == s.pamAdminUser {
+		if claims.PAMFingerprint == "" || claims.ID == "" {
+			return Principal{}, errInvalidSession
+		}
+	}
 	p := Principal{
 		Username:  claims.Subject,
 		SessionID: claims.ID,
 		Method:    AuthPassword,
 		IssuedAt:  claims.IssuedAt.Time,
 		ExpiresAt: claims.ExpiresAt.Time, // parseSessionJWT requires exp
+	}
+	if claims.PAMFingerprint != "" {
+		p.Method = AuthPAM
 	}
 	if claims.ID == "" {
 		userID, cutoff, allowed := s.sessCache.legacyUser()
@@ -331,6 +353,21 @@ func (s *Server) principalForToken(ctx context.Context, token string) (Principal
 	}
 	if !active {
 		return Principal{}, errInvalidSession
+	}
+	if claims.PAMFingerprint != "" {
+		current, enabled, err := s.pamCheck(ctx, "status", "")
+		if err != nil {
+			return Principal{}, err
+		}
+		if !enabled || subtle.ConstantTimeCompare([]byte(current), []byte(claims.PAMFingerprint)) != 1 {
+			// A credential or account change must not become valid again if the
+			// Linux account is subsequently restored to an earlier state.
+			if store := s.sessionStore(); store != nil {
+				_, _ = store.RevokeSession(claims.ID)
+			}
+			s.sessCache.forget(claims.ID)
+			return Principal{}, errInvalidSession
+		}
 	}
 	p.UserID = userID
 	return p, nil
@@ -654,7 +691,7 @@ func newSessionID() (string, error) {
 // are deleted here too: login is rare and rate limited, so this keeps the
 // table small without a background job; a failed delete is logged and login
 // goes on.
-func (s *Server) issueSession(r *http.Request, u *db.User, version int64) (string, error) {
+func (s *Server) issueSession(r *http.Request, u *db.User, version int64, pamFingerprint ...string) (string, error) {
 	store := s.sessionStore()
 	if store == nil {
 		return "", errNoSessionStore
@@ -680,7 +717,7 @@ func (s *Server) issueSession(r *http.Request, u *db.User, version int64) (strin
 		return "", err
 	}
 	// The only call of signSessionJWT: the row exists before the token.
-	return signSessionJWT(s.jwtKey, version, jti, u.Username, exp)
+	return signSessionJWT(s.jwtKey, version, jti, u.Username, exp, pamFingerprint...)
 }
 
 var errAccountDisabled = errors.New("account is disabled")
@@ -895,7 +932,11 @@ func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"initialized": u != nil && u.PasswordHash != ""})
+	username := artexUsername
+	if s.pamEnabled() {
+		username = s.pamAdminUser
+	}
+	writeJSON(w, 200, map[string]any{"initialized": (u != nil && u.PasswordHash != "") || s.pamEnabled(), "username": username})
 }
 
 // setupTokenOut is where the setup token is printed: the stderr of the process.
@@ -908,6 +949,9 @@ var setupTokenOut io.Writer = os.Stderr
 // The token goes to stderr directly, not through the standard logger: the log
 // sink keeps every line for /api/logs and persists it.
 func (s *Server) initSetupToken() {
+	if s.pamEnabled() {
+		return
+	}
 	if s.m == nil || s.m.pg == nil {
 		return
 	}
@@ -1081,6 +1125,10 @@ func (s *Server) checkSetupToken(got string) bool {
 // POST /api/auth/init — sets the password for the first time; rejected if already set.
 // Requires the setup token from the server log.
 func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
+	if s.pamEnabled() {
+		writeErr(w, 403, "Guest ARTEX uses the Linux admin sign-in")
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return
@@ -1207,6 +1255,10 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "Unauthorized")
 		return
 	}
+	if u.Source == db.UserSourcePAM {
+		writeErr(w, 403, "Change this account's password in the guest OS")
+		return
+	}
 	if u.PasswordHash == "" {
 		writeErr(w, 403, "Password not initialized; set a password first")
 		return
@@ -1307,7 +1359,7 @@ const dummyPasswordHash = "$2a$10$q3PtCPdK54phQysOf2IZZOHePImU5CNoJzh0KZMQzAGcM3
 // wrong password get the same 401 after one bcrypt comparison; a disabled
 // user with the right password gets 403. Every attempt counts against the
 // caller's IP (s.loginLimit, keyed by clientIP) and a successful one clears
-// it. There is no per-account lockout and no password length check here.
+// it. There is no per-account lockout; local password login has no length check.
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r, s.trustedProxies)
 	if wait := s.loginLimit.allow(ip); wait > 0 {
@@ -1341,14 +1393,64 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 503, errDataSourceUnavailable)
 		return
 	}
+	name := strings.TrimSpace(req.Username)
+	if s.pamEnabled() && name != s.pamAdminUser {
+		_ = bcrypt.CompareHashAndPassword([]byte(dummyPasswordHash), []byte(req.Password))
+		writeErr(w, 401, "Incorrect username or password")
+		return
+	}
 	var u *db.User
-	if name := strings.TrimSpace(req.Username); possibleUsername(name) {
+	if possibleUsername(name) {
 		var err error
 		if u, err = store.GetUserByUsername(name); err != nil {
 			logSessionStoreError("user lookup", err)
 			writeErr(w, 503, errDataSourceUnavailable)
 			return
 		}
+	}
+	if s.pamEnabled() && name == s.pamAdminUser {
+		if len(req.Password) > 4096 {
+			writeErr(w, 401, "Incorrect username or password")
+			return
+		}
+		fingerprint, valid, err := s.pamCheck(r.Context(), "login", req.Password)
+		if err != nil {
+			writeErr(w, 503, errDataSourceUnavailable)
+			return
+		}
+		if !valid {
+			writeErr(w, 401, "Incorrect username or password")
+			return
+		}
+		if u == nil {
+			creator, ok := store.(interface {
+				CreateUser(db.NewUser) (*db.User, error)
+			})
+			if !ok {
+				writeErr(w, 503, errDataSourceUnavailable)
+				return
+			}
+			u, err = creator.CreateUser(db.NewUser{Username: s.pamAdminUser, DisplayName: s.pamAdminUser, Source: db.UserSourcePAM})
+			if errors.Is(err, db.ErrUsernameTaken) {
+				u, err = store.GetUserByUsername(s.pamAdminUser)
+			}
+			if err != nil || u == nil {
+				writeErr(w, 503, errDataSourceUnavailable)
+				return
+			}
+		}
+		if u.Source != db.UserSourcePAM || u.PasswordHash != "" {
+			writeErr(w, 403, "This account is not bound to the guest OS")
+			return
+		}
+		tok, err := s.issueSession(r, u, version, fingerprint)
+		if err != nil {
+			issueSessionFailed(w, err)
+			return
+		}
+		s.loginLimit.reset(ip)
+		writeJSON(w, 200, map[string]any{"token": tok})
+		return
 	}
 	hash := dummyPasswordHash
 	if u != nil && u.PasswordHash != "" {

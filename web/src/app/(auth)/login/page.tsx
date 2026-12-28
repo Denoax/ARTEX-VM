@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useReducer, useRef } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 
 import { useRouter } from "next/navigation";
 
@@ -21,6 +21,7 @@ import { initialLoginPageState, loginPageReducer } from "./_state/login-page.red
 export default function LoginPage() {
   const router = useRouter();
   const [state, dispatch] = useReducer(loginPageReducer, initialLoginPageState);
+  const [username, setUsername] = useState("ARTEX");
   const { password, agreed } = state.form;
   const { open: termsOpen, readToEnd } = state.terms;
   const { checking, submitting: loading, error } = state.status;
@@ -49,12 +50,14 @@ export default function LoginPage() {
       // localStorage may still hold credentials while the cookie is gone. Sync first, then start a fresh request,
       // so a server-side guard or route cache cannot bounce the redirect back to the login page still in its checking state.
       auth.setToken(token);
-      window.location.replace("/function/tasks");
+      api.health().then((h) => window.location.replace(h.controller_only ? "/dashboard" : "/function/tasks"))
+        .catch(() => window.location.replace("/function/tasks"));
       return;
     }
     api
       .authStatus()
-      .then(({ initialized }) => {
+      .then(({ initialized, username: configuredUsername }) => {
+        if (configuredUsername) setUsername(configuredUsername);
         if (!initialized) router.replace("/setup");
       })
       .catch(() => dispatch({ type: "statusCheckFailed", error: t("Unable to connect to the backend service") }))
@@ -69,9 +72,15 @@ export default function LoginPage() {
     }
     dispatch({ type: "submitStarted" });
     try {
-      const { token } = await api.login("ARTEX", password);
+      const { token } = await api.login(username, password);
       auth.setToken(token);
-      window.location.replace("/function/tasks");
+      let destination = "/function/tasks";
+      try {
+        if ((await api.health()).controller_only) destination = "/dashboard";
+      } catch {
+        // The main layout will retry the health check.
+      }
+      window.location.replace(destination);
     } catch {
       dispatch({ type: "submitFailed", error: t("Incorrect username or password") });
     } finally {
@@ -119,7 +128,7 @@ export default function LoginPage() {
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <div className="space-y-1.5">
               <Label htmlFor="username">{t("Username")}</Label>
-              <Input id="username" value="ARTEX" readOnly className="bg-muted text-muted-foreground" />
+              <Input id="username" value={username} readOnly className="bg-muted text-muted-foreground" />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="password">{t("Password")}</Label>

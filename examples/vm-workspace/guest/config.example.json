@@ -1,0 +1,17 @@
+{
+  "config_version": 1,
+  "admin_user": "artexadmin",
+  "model_name": "local-model",
+  "model_profile_name": "Local model (host GPU)",
+  "model_base_url": "http://127.0.0.1:18084/v1",
+  "guest_model_port": 18084,
+  "model_vsock_port": 18084,
+  "guest_ui_port": 8787,
+  "guest_proxy_port": 8788,
+  "ui_vsock_port": 18787,
+  "guest_url": "http://localhost:18787",
+  "postgres_version": "auto",
+  "postgres_cluster": "main",
+  "agent_key": "vm_coder",
+  "agent_name": "VM Coder"
+}
