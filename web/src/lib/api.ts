@@ -394,9 +394,15 @@ export type TaskJepaView = {
 type ProfileReload = { active_profile_reload?: "applied" | "inactive" | "failed" };
 
 export const api = {
-  vmWorkspaceStatus: () => http<{ enabled: boolean; name?: string; state?: string; running: boolean; guest_url?: string }>("/vm/workspace", { cache: "no-store" }),
+  vmWorkspaceStatus: () =>
+    http<{ enabled: boolean; name?: string; state?: string; running: boolean; guest_url?: string }>("/vm/workspace", {
+      cache: "no-store",
+    }),
   vmWorkspacePower: (action: "start" | "shutdown" | "force_off") =>
-    post<{ enabled: boolean; name: string; state: string; running: boolean; guest_url?: string }>("/vm/workspace/power", { action }),
+    post<{ enabled: boolean; name: string; state: string; running: boolean; guest_url?: string }>(
+      "/vm/workspace/power",
+      { action },
+    ),
   previewLLMPolicy: (input: LLMPolicyInput) => post<LLMCachePolicy>("/llm/policy", input),
   // Backend application version (injected via ldflags at release, default "dev").
   // build.commit fills in the source revision for local builds, so the top bar
@@ -465,6 +471,7 @@ export const api = {
     interceptRules?: AssetInterceptRuleInput[];
     credentials?: TaskCredentialInput[];
     targetGate?: boolean; // omitted = backend default (on for scoped tasks); false = explicit opt-out
+    strictWebEvidence?: boolean; // require response-backed proof before a web finding is registered
     turbo?: boolean; // omitted = off
   }) =>
     post<Task>("/tasks", {
@@ -485,6 +492,7 @@ export const api = {
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
+      strict_web_evidence: input.strictWebEvidence ?? false,
       turbo: input.turbo, // undefined is dropped by JSON.stringify, so an untouched form sends the same payload as before
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
@@ -1531,6 +1539,8 @@ export const api = {
 
   // ---- agents ----
   agents: () => get<{ agents: Agent[] }>("/agents").then((r) => arr(r.agents)),
+  chatAgentCatalog: () =>
+    get<{ agents: Agent[]; default_chat_agent?: string }>("/agents").then((r) => ({ ...r, agents: arr(r.agents) })),
   getAgent: (key: string) => get<AgentDetail>(`/agents/${key}`),
   createAgent: (key: string, name: string, description = "") => post<Agent>("/agents", { key, name, description }),
   updateAgent: (key: string, name: string, description = "") =>

@@ -38,6 +38,20 @@ type scopedFindingRecorder struct {
 	oob *oob.Store // nil while the callback listener is off
 }
 
+func (r scopedFindingRecorder) TaskCapturedRequests(ctx context.Context, taskID int64) (agent.CapturedRequestCounts, error) {
+	var counts agent.CapturedRequestCounts
+	if r.Store == nil || r.Traffic == nil || r.Traffic.DB() == nil || taskID <= 0 {
+		return counts, errors.New("task capture store unavailable")
+	}
+	err := r.Traffic.DB().QueryRowContext(ctx, `
+		SELECT COUNT(*),
+		COALESCE(SUM(CASE WHEN UPPER(method) = 'GET' THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN UPPER(method) = 'HEAD' THEN 1 ELSE 0 END), 0)
+		FROM exchanges WHERE task_id = ?`, strconv.FormatInt(taskID, 10),
+	).Scan(&counts.Total, &counts.Get, &counts.Head)
+	return counts, err
+}
+
 func (r scopedFindingRecorder) TrafficScopeForTask(ctx context.Context, taskID int64, trafficID string) (agent.VerifiedScope, bool, error) {
 	if r.Store == nil || r.Traffic == nil || r.Traffic.DB() == nil || taskID <= 0 || strings.TrimSpace(trafficID) == "" {
 		return agent.VerifiedScope{}, false, nil

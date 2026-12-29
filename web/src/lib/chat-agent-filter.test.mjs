@@ -1,4 +1,8 @@
-import { nextSelectedIdForAgentFilter, resolveDraftAgentKey } from "./chat-agent-filter.ts";
+import {
+  nextSelectedIdForAgentFilter,
+  resolveDraftAgentKey,
+  resolveDraftDefaultAgentKey,
+} from "./chat-agent-filter.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -40,4 +44,18 @@ test("resolveDraftAgentKey preserves manual picker selection and falls back for 
   assert.equal(resolveDraftAgentKey("", AGENTS, "deleted-agent", true), "auto");
   assert.equal(resolveDraftAgentKey("recon", AGENTS, "deleted-agent", true), "recon");
   assert.equal(resolveDraftAgentKey("", [], "recon", true), "");
+});
+
+test("guest coding default applies only when available and no sidebar filter is selected", () => {
+  const agents = [
+    { key: "auto", enabled: true },
+    { key: "study_coder", enabled: true },
+  ];
+  assert.equal(resolveDraftDefaultAgentKey(null, "study_coder", agents), "study_coder");
+  assert.equal(resolveDraftDefaultAgentKey("auto", "study_coder", agents), "auto");
+  assert.equal(resolveDraftDefaultAgentKey(null, "missing", agents), null);
+  assert.equal(resolveDraftDefaultAgentKey(null, "study_coder", [{ key: "study_coder", enabled: false }]), null);
+  assert.equal(resolveDraftDefaultAgentKey(null, null, agents), null);
+  // A default arriving after a manual picker choice must not replace it.
+  assert.equal(resolveDraftAgentKey("auto", agents, "study_coder", false), "auto");
 });

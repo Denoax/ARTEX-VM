@@ -98,7 +98,7 @@ sudo sh /mnt/artex-bootstrap/restore.sh full
 
 The installer creates the configured Linux admin user if needed, prompts locally for its password, configures guest-local PostgreSQL, installs the ARTEX and PAM services, and starts the two guest VSOCK relays. It prompts for the **same guest password** once more to sign in and create the local-model profile and coding agent. The database password is generated inside the VM and stored at `/opt/artex/config.json` with owner-only permissions. Neither password is put on the ISO.
 
-The default coding agent is `vm_coder`. Its shell and file tools run in the guest process. Rerunning `restore.sh full` updates the executable and services while preserving existing guest data and an edited coding-agent prompt. It refreshes the named model profile from the ISO config. Changing the admin username on an already installed disk is refused; use a fresh guest disk for that change.
+The default coding agent is `vm_coder`, and new guest chats select it automatically. Its shell and file tools run in the guest process. File tools work in the conversation workspace; Bash can use explicit guest paths and guest-only sudo for root changes. Rerunning `restore.sh full` updates the executable and services while preserving existing guest data and an edited coding-agent prompt. It refreshes the named model profile from the ISO config. Changing the admin username on an already installed disk is refused; use a fresh guest disk for that change.
 
 Useful guest checks:
 

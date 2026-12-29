@@ -61,6 +61,8 @@ export type CreateTaskForm = {
    * targets at all. "auto" sends nothing, so the backend keeps its default (on for scoped tasks, off otherwise).
    */
   targetGateMode: "auto" | "on" | "off";
+  /** Require same-task HTTP proof and a concrete observed impact for each registered finding. */
+  strictWebEvidence: boolean;
   /** Turbo mode: approvals of this task are accepted automatically; on by default. */
   turbo: boolean;
   /** Test accounts declared at creation (#3); an empty password = the agent registers that account and records it. */
@@ -120,6 +122,7 @@ export const initialCreateTaskForm: CreateTaskForm = {
   coverageProfile: "web_api",
   interceptRules: [],
   targetGateMode: "auto",
+  strictWebEvidence: false,
   turbo: true,
   credentials: [],
 };

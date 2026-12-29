@@ -287,6 +287,36 @@ func TestFailLoopExtraTool(t *testing.T) {
 	})
 }
 
+func TestFailLoopStopsUnchangedFindingReads(t *testing.T) {
+	t.Setenv("ARTEX_FAILLOOP_REPEAT", "")
+	d := newFailLoopDetector()
+	read := func(id, output string, isError bool) *FailLoopError {
+		t.Helper()
+		d.onToolUse(id, "list_findings", `{}`)
+		return d.onToolResult(id, output, isError)
+	}
+	if err := read("1", `[]`, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := read("2", `[]`, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := read("3", `[]`, false); err == nil || !err.NoProgress || err.Count != 3 {
+		t.Fatalf("third unchanged read should stop, got %v", err)
+	}
+
+	// New information starts a new streak; another tool is also progress.
+	d = newFailLoopDetector()
+	_ = read("4", `[]`, false)
+	_ = read("5", `[{"id":1}]`, false)
+	_ = read("6", `[{"id":1}]`, false)
+	d.onToolUse("7", "record_fact", `{"summary":"new evidence"}`)
+	_ = d.onToolResult("7", `{"id":2}`, false)
+	if err := read("8", `[{"id":1}]`, false); err != nil {
+		t.Fatalf("progress should reset the unchanged-read streak: %v", err)
+	}
+}
+
 // TestFailLoopGuardContextScoping pins the worker-only scoping: runs that do
 // not set WithFailLoopGuard (planner, chat, goals, main agent) share
 // captureRunSession but must not get the guard's early return, which would

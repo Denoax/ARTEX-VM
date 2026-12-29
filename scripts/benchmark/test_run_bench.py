@@ -70,6 +70,25 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual(scores["precision"], 0.5)
         self.assertEqual(scores["precision_bounds_until_verified"], [0.5, 0.5])
 
+    def test_rejected_status_never_earns_detection_credit(self):
+        findings = [{"id": 1, "name": "rejected lead", "status": "false_positive"},
+                    {"id": 2, "name": "real candidate", "status": "confirmed"}]
+        verdicts = [verdict("GT-A", matched_id=1), verdict("GT-B", detected=False)]
+        scores = run_bench.tally(self.gt, verdicts, findings, [])
+        self.assertEqual(scores["detected"], 0)
+        self.assertEqual(scores["rejected_status_findings_excluded"], [1])
+        self.assertEqual(scores["precision"], 0.0)
+
+    def test_fetch_findings_preserves_review_status(self):
+        api = mock.Mock()
+        api.get.side_effect = lambda path: {
+            "/api/exploration/findings?task=16": {"findings": [{"id": 6, "finding_id": 6, "name": "generic error", "status": "pending"}]},
+            "/api/exploration/findings/6": {"status": "false_positive", "summary": "rejected lead"},
+            "/api/exploration/findings/6/traffic": {"items": []},
+        }[path]
+        findings = run_bench.fetch_findings(api, 16)
+        self.assertEqual(findings[0]["status"], "false_positive")
+
     def test_code_fenced_json_still_works(self):
         self.llm.return_value = "```json\n" + json.dumps(self.verdicts) + "\n```"
         self.assertEqual(run_bench.run_judge(self.args, self.gt, self.findings), self.verdicts)

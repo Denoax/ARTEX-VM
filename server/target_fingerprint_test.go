@@ -608,6 +608,40 @@ func TestTargetFingerprintFactAndWarningsTableDriven(t *testing.T) {
 	}
 }
 
+func TestFingerprintDoesNotStoreProxyAuthAsTargetFact(t *testing.T) {
+	skipWithoutDSN(t)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusProxyAuthRequired)
+	}))
+	defer target.Close()
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, "", m.dir, m.dir)
+	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+	task, err := m.CreateTaskWithOptions("fingerprint-407", target.URL, db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+	fp, id, err := s.FingerprintTarget(ctx, task, target.URL)
+	if fp != nil || id != 0 || err == nil || !strings.Contains(err.Error(), "proxy authentication") {
+		t.Fatalf("407 fingerprint = (%+v, %d, %v), want environmental refusal", fp, id, err)
+	}
+	facts, err := task.Store.ListByKind(db.KindFact, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fact := range facts {
+		if strings.Contains(string(fact.Payload), `"`+db.FactSubtypeTargetFingerprint+`"`) {
+			t.Fatalf("proxy auth response stored as target fact %d", fact.ID)
+		}
+	}
+}
+
 func TestFingerprintExtraProbesRespectPolicyUnit(t *testing.T) {
 	var mu sync.Mutex
 	hits := map[string]int{}

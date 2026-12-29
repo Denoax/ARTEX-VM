@@ -50,7 +50,9 @@ export default function LoginPage() {
       // localStorage may still hold credentials while the cookie is gone. Sync first, then start a fresh request,
       // so a server-side guard or route cache cannot bounce the redirect back to the login page still in its checking state.
       auth.setToken(token);
-      api.health().then((h) => window.location.replace(h.controller_only ? "/dashboard" : "/function/tasks"))
+      api
+        .health()
+        .then((h) => window.location.replace(h.controller_only ? "/dashboard" : "/function/tasks"))
         .catch(() => window.location.replace("/function/tasks"));
       return;
     }

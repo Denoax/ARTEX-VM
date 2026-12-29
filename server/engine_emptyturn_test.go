@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"iter"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -113,6 +114,123 @@ func TestIsThinkingOnlyTurn(t *testing.T) {
 				t.Fatalf("isThinkingOnlyTurn = %v, want %v", got, c.want)
 			}
 		})
+	}
+}
+
+func TestPromisedWritebackTurn(t *testing.T) {
+	withTool := llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
+		llm.TextBlock("Let me record a fact"),
+		{Type: llm.BlockToolUse, ID: "f1", Name: "record_fact"},
+	}}
+	for _, tc := range []struct {
+		name string
+		msgs []llm.Message
+		want bool
+	}{
+		{"promised fact", []llm.Message{llm.UserText("start"), planningText("I found the stack frame. Let me record a fact and then report the finding.")}, true},
+		{"promised tool", []llm.Message{planningText("I'll call report_finding with the captured proof now.")}, true},
+		{"ordinary conclusion", []llm.Message{planningText("The response is a generic 500; no finding was established.")}, false},
+		{"negated report", []llm.Message{planningText("I will not report a finding from this response.")}, false},
+		{"tool already called", []llm.Message{withTool}, false},
+		{"thinking only", []llm.Message{assistantThinking("let me record a fact")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isPromisedWritebackTurn(tc.msgs); got != tc.want {
+				t.Fatalf("promised writeback = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSteerHooksStopNudgesStrictPromisedWriteback(t *testing.T) {
+	msg := []llm.Message{planningText("I found a stack. Let me record a fact and then report the finding.")}
+	h := steerHooks{nudges: &atomic.Int64{}, limit: defaultEmptyTurnNudges,
+		recoverPromisedWriteback: true, label: "worker-1 · #1"}
+	if _, blocking, _ := h.Stop(context.Background(), msg); len(blocking) != 1 || blocking[0] != promisedWritebackNudge {
+		t.Fatalf("promised writeback reminder = %v", blocking)
+	}
+	if n := h.nudges.Load(); n != 1 {
+		t.Fatalf("reminder count = %d", n)
+	}
+	h.recoverPromisedWriteback = false
+	if _, blocking, _ := h.Stop(context.Background(), msg); blocking != nil {
+		t.Fatalf("ordinary task got strict reminder: %v", blocking)
+	}
+	h.recoverPromisedWriteback = true
+	h.inner = fakeHooks{blocking: []string{"guard recovery"}}
+	if _, blocking, _ := h.Stop(context.Background(), msg); len(blocking) != 1 || blocking[0] != "guard recovery" {
+		t.Fatalf("guard reminder was replaced: %v", blocking)
+	}
+}
+
+type promisedFactProvider struct {
+	calls       atomic.Int64
+	sawReminder atomic.Bool
+}
+
+func (p *promisedFactProvider) Stream(_ context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	n := p.calls.Add(1)
+	for _, m := range req.Messages {
+		if strings.Contains(m.Text(), promisedWritebackNudge) {
+			p.sawReminder.Store(true)
+		}
+	}
+	return func(yield func(llm.StreamEvent, error) bool) {
+		var events []llm.StreamEvent
+		switch n {
+		case 1:
+			events = []llm.StreamEvent{{Type: llm.SETextDelta, Text: "The 500 response has an internal stack path. Let me record a fact."},
+				{Type: llm.SEMessageDelta, StopReason: "end_turn"}, {Type: llm.SEMessageStop}}
+		case 2:
+			events = []llm.StreamEvent{{Type: llm.SEToolUseStart, ToolID: "fact-1", ToolName: "record_fact"},
+				{Type: llm.SEToolInputJSON, Text: `{"summary":"Stack frame observed in captured error response","evidence":"Internal file path and line number were visible"}`},
+				{Type: llm.SEMessageDelta, StopReason: "tool_use"}, {Type: llm.SEMessageStop}}
+		default:
+			events = []llm.StreamEvent{{Type: llm.SETextDelta, Text: "Fact recorded."},
+				{Type: llm.SEMessageDelta, StopReason: "end_turn"}, {Type: llm.SEMessageStop}}
+		}
+		for _, ev := range events {
+			if !yield(ev, nil) {
+				return
+			}
+		}
+	}
+}
+
+func (p *promisedFactProvider) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return accumulateStreamForTest(ctx, p.Stream, req)
+}
+
+func TestRunIntentRecoversStrictPromisedWriteback(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{Launch: db.TaskLaunchOptions{StrictWebEvidence: true}})
+	intentID, err := task.Store.AddIntent(map[string]any{"summary": "Inspect local error response and write back the result"}, 1, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent, token, claimedAt := g.s.engine.claimNext(task, "work#1")
+	if intent == nil {
+		t.Fatal("intent not claimed")
+	}
+	p := &promisedFactProvider{}
+	worker := agent.NewWorker(p, "test-model", g.m.dir, nil, 0, 8)
+	g.s.engine.runIntent(context.Background(), task, "work#1", worker, intent, token, claimedAt, "", "")
+	if p.calls.Load() < 2 || !p.sawReminder.Load() {
+		t.Fatalf("writeback reminder was not delivered: calls=%d seen=%v", p.calls.Load(), p.sawReminder.Load())
+	}
+	var state string
+	if err := g.m.pg.QueryRow(`SELECT state FROM exploration_nodes WHERE id=$1`, intentID).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != "done" {
+		t.Fatalf("intent state = %s, want done", state)
+	}
+	var facts int
+	if err := g.m.pg.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND payload->>'summary'='Stack frame observed in captured error response'`, task.Store.ID()).Scan(&facts); err != nil {
+		t.Fatal(err)
+	}
+	if facts != 1 {
+		t.Fatalf("written facts = %d, want 1", facts)
 	}
 }
 

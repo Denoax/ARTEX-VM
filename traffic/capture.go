@@ -596,10 +596,11 @@ func (t *Traffic) admit(w http.ResponseWriter, req *http.Request) (bool, error) 
 		route = decided.(*upstreamRoute)
 	} else {
 		loopback := isLoopbackPeer(req.RemoteAddr)
-		if loopback {
-			if pinned, ok := t.pinned.Load(key); ok {
-				route = pinned.(*upstreamRoute)
-			}
+		// PinUpstream registers this exact accepted client connection before its
+		// first request. The panel may reach the recorder through a VM bridge IP,
+		// so loopback is not a valid test of an internally registered pin.
+		if pinned, ok := t.pinned.Load(key); ok {
+			route = pinned.(*upstreamRoute)
 		}
 		if route == nil {
 			switch {

@@ -488,7 +488,14 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 			if frontierSeedErr != "" {
 				resp["frontier_seed_error"] = frontierSeedErr
 			}
-			return jsonResult(resp)
+			out, err := jsonResult(resp)
+			if len(results) == 0 && len(errs) > 0 {
+				// A wholly rejected batch is a failed tool call. Preserve the
+				// structured per-item errors so the worker can repair its input,
+				// and let the existing repeated-failure guard stop identical retries.
+				out.IsError = true
+			}
+			return out, err
 		},
 	)
 }

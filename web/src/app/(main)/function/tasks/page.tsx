@@ -3482,6 +3482,7 @@ function CreateTaskSheet({
     coverageProfile,
     interceptRules,
     targetGateMode,
+    strictWebEvidence,
     turbo,
     credentials,
   } = form;
@@ -3561,6 +3562,7 @@ function CreateTaskSheet({
         taskMode: taskMode === "goal" ? undefined : taskMode,
         coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
         targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
+        strictWebEvidence,
         turbo, // always sent explicitly because the server defaults omitted turbo to true
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
@@ -3992,6 +3994,23 @@ function CreateTaskSheet({
                         )}
                       </p>
                     )}
+                </div>
+                <div className="grid gap-2">
+                  <label htmlFor="strict-web-evidence" className="flex items-center gap-2 text-sm">
+                    <Checkbox
+                      id="strict-web-evidence"
+                      checked={strictWebEvidence}
+                      onCheckedChange={(checked) =>
+                        dispatch({ type: "formFieldChanged", patch: { strictWebEvidence: !!checked } })
+                      }
+                    />
+                    {t("Require captured proof for web findings")}
+                  </label>
+                  <p className="text-muted-foreground text-xs">
+                    {t(
+                      "Each finding must cite a captured response from this task and describe the observed impact. Rejected leads should be recorded as facts. Enable for web assessments with traffic capture; leave off for offline or non-HTTP work.",
+                    )}
+                  </p>
                 </div>
                 <div className="grid gap-2">
                   <div className="flex items-center gap-2">

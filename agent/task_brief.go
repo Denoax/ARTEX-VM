@@ -29,6 +29,8 @@ type TaskBrief struct {
 	LedgerTotals          map[string]int          `json:"ledger_totals"` // size of the lists above shown only in part
 	LastFacts             []map[string]any        `json:"last_facts"`
 	LastFindings          []map[string]any        `json:"last_findings"`
+	CapturedRequests      *CapturedRequestCounts  `json:"captured_requests,omitempty"`
+	CapturedRequestStatus string                  `json:"captured_request_status,omitempty"`
 	// ReconCovered lists the path prefixes this task already swept.
 	ReconCovered []traffic.ReconCoverage `json:"recon_covered,omitempty"`
 	// ProjectInvariants are the rules of the project as a whole (projectInvariants).
@@ -68,6 +70,16 @@ func (t *ToolSet) taskBriefData(ctx context.Context) TaskBrief {
 
 	if t.ts == nil {
 		return brief
+	}
+	if t.taskID > 0 {
+		if counter, ok := t.findingRecorder.(TaskCapturedRequestCounter); ok {
+			if counts, err := counter.TaskCapturedRequests(ctx, t.taskID); err == nil {
+				brief.CapturedRequests = &counts
+				brief.CapturedRequestStatus = "completed task-owned captures; lower bound, not a hard request limit"
+			} else {
+				brief.CapturedRequestStatus = "unavailable; do not assume zero"
+			}
+		}
 	}
 
 	if goals, err := t.ts.ListByKind(db.KindGoal, 50); err == nil {
@@ -186,6 +198,12 @@ func renderWorkerTaskBrief(brief TaskBrief, env dataEnvelope) string {
 		"active_goals": brief.ActiveGoals,
 		"lease_status": plainLeases,
 	}
+	if brief.CapturedRequestStatus != "" {
+		headerData["captured_request_status"] = brief.CapturedRequestStatus
+	}
+	if brief.CapturedRequests != nil {
+		headerData["captured_requests"] = brief.CapturedRequests
+	}
 	derivedData := map[string]any{
 		"open_and_running_intents": brief.OpenAndRunningIntents,
 		"open_hypotheses":          brief.OpenHypotheses,
@@ -217,7 +235,7 @@ func renderWorkerTaskBrief(brief TaskBrief, env dataEnvelope) string {
 
 func (t *ToolSet) taskBriefTool() actool.CoreTool {
 	return readTool("task_brief",
-		"Read a compact task coordination summary: active goals, open/running intents and holders, live host lease_status, open hypotheses and capabilities, and the latest 5 facts and findings with ids and one-line summaries. Use this instead of reading peer worker traces to coordinate.",
+		"Read a compact task coordination summary: active goals, open/running intents and holders, live host lease_status, recent facts/findings, and completed task-owned captured request counts when available. Captured counts are a lower bound, not an enforced cap; never treat unavailable as zero. Use this instead of reading peer worker traces to coordinate.",
 		obj(map[string]any{}),
 		func(ctx context.Context, _ json.RawMessage) (actool.Result, error) {
 			return jsonResult(t.taskBriefData(ctx))

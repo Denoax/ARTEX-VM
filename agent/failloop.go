@@ -22,11 +22,16 @@ var ErrFailLoopDetected = errors.New("failure loop detected")
 // FailLoopError carries which tool failed repeatedly and how many times, so
 // the engine can name it in the operator handoff instead of a generic stop.
 type FailLoopError struct {
-	Tool  string
-	Count int
+	Tool       string
+	Count      int
+	NoProgress bool
 }
 
 func (e *FailLoopError) Error() string {
+	if e.NoProgress {
+		return fmt.Sprintf("%v: %s returned unchanged information %d times for identical input; stop repeating this read and continue from the existing result",
+			ErrFailLoopDetected, e.Tool, e.Count)
+	}
 	return fmt.Sprintf("%v: %s returned the same error %d times for identical input; stop retrying that call, change approach, or escalate via ask_operator",
 		ErrFailLoopDetected, e.Tool, e.Count)
 }
@@ -76,8 +81,11 @@ type failCall struct {
 // the same message by design, and a resumed run gets a fresh budget meter,
 // so counting those refusals would pause the intent on its own wrap-up.
 type failLoopDetector struct {
-	pending map[string]failCall // toolUseID -> call signature
-	fails   map[string]int      // tool+input+error signature -> failure count
+	pending            map[string]failCall // toolUseID -> call signature
+	fails              map[string]int      // tool+input+error signature -> failure count
+	lastReadSignature  string
+	lastReadOutputHash string
+	unchangedReads     int
 }
 
 func newFailLoopDetector() *failLoopDetector {
@@ -89,6 +97,11 @@ func (d *failLoopDetector) onToolUse(toolUseID, toolName, inputJSON string) {
 		return
 	}
 	tool, input := canonicalFailIdentity(toolName, inputJSON)
+	if tool != "list_findings" && tool != "list_task_findings" {
+		d.lastReadSignature = ""
+		d.lastReadOutputHash = ""
+		d.unchangedReads = 0
+	}
 	d.pending[toolUseID] = failCall{tool: tool, input: input}
 }
 
@@ -105,6 +118,11 @@ func (d *failLoopDetector) onToolResult(toolUseID, output string, isError bool) 
 	if !ok {
 		return nil
 	}
+	if isError && (call.tool == "list_findings" || call.tool == "list_task_findings") {
+		d.lastReadSignature = ""
+		d.lastReadOutputHash = ""
+		d.unchangedReads = 0
+	}
 	if isError && strings.Contains(output, WorkerBudgetWrapup) {
 		// The harness's budget wrap-up refusal (hook-prepended
 		// "Blocked by hook: " + WorkerBudgetWrapup): the call never ran,
@@ -113,6 +131,21 @@ func (d *failLoopDetector) onToolResult(toolUseID, output string, isError bool) 
 		return nil
 	}
 	if !isError {
+		if call.tool == "list_findings" || call.tool == "list_task_findings" {
+			sig := call.tool + "\x00" + call.input
+			h := sha256.Sum256([]byte(canonicalToolInput(strings.TrimSpace(untrustedFenceRe.ReplaceAllString(output, "")))))
+			outHash := hex.EncodeToString(h[:])
+			if sig == d.lastReadSignature && outHash == d.lastReadOutputHash {
+				d.unchangedReads++
+			} else {
+				d.lastReadSignature = sig
+				d.lastReadOutputHash = outHash
+				d.unchangedReads = 1
+			}
+			if d.unchangedReads >= failLoopRepeatThreshold() {
+				return &FailLoopError{Tool: call.tool, Count: d.unchangedReads, NoProgress: true}
+			}
+		}
 		// Progress on the same call: drop its failure counts so an
 		// intermittent failure cannot accumulate across a long run.
 		prefix := call.tool + "\x00" + call.input + "\x00"

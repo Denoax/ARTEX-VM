@@ -2371,7 +2371,8 @@ type createTaskReq struct {
 	// BootstrapGraceSeconds: how long the seed intent works alone before its own writes
 	// wake the planner, 0 (default) to 600. It has no effect without seed_first_intent.
 	BootstrapGraceSeconds int      `json:"bootstrap_grace_seconds,omitempty"`
-	CoverageProfile       string   `json:"coverage_profile,omitempty"` // built-in profile: web_api, auth_access, recon_surface
+	StrictWebEvidence     bool     `json:"strict_web_evidence,omitempty"` // response-backed finding gate for web assessments
+	CoverageProfile       string   `json:"coverage_profile,omitempty"`    // built-in profile: web_api, auth_access, recon_surface
 	CoverageRiskClasses   []string `json:"coverage_risk_classes,omitempty"`
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
@@ -2498,7 +2499,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
-		Launch: db.TaskLaunchOptions{EscalationLLMProfileID: req.EscalationLLMProfileID, BootstrapGraceSeconds: req.BootstrapGraceSeconds, HypothesisBranches: req.HypothesisBranches},
+		Launch: db.TaskLaunchOptions{EscalationLLMProfileID: req.EscalationLLMProfileID, BootstrapGraceSeconds: req.BootstrapGraceSeconds, HypothesisBranches: req.HypothesisBranches, StrictWebEvidence: req.StrictWebEvidence},
 	}, finalizeTask)
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {

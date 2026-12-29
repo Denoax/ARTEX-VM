@@ -1574,6 +1574,24 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		priority = 5
 	}
 	anchors := pidList(it.AssetIDs)
+	// A supplied asset id must belong to this task (or an inherited source task).
+	// The interception rules below only check explicit block rules; they do not
+	// establish that a model-selected id is within the task's authorized scope.
+	if t.as != nil && t.taskID > 0 && len(anchors) > 0 {
+		inScope, err := t.as.GetByIDsInScope(t.taskID, anchors)
+		if err != nil {
+			return 0, fmt.Errorf("asset scope check failed: %w", err)
+		}
+		allowed := make(map[int64]bool, len(inScope))
+		for _, asset := range inScope {
+			allowed[asset.ID] = true
+		}
+		for _, id := range anchors {
+			if !allowed[id] {
+				return 0, fmt.Errorf("asset_id %d is outside this task's asset scope; use list_assets for this task", id)
+			}
+		}
+	}
 	// Asset interception: if the assets bound to an intent hit the system's asset
 	// interception rules, the intent is forbidden from being dispatched.
 	if t.as != nil && len(anchors) > 0 {
@@ -2107,23 +2125,31 @@ func cvssErrorWithOutcome(cvssErr string, duplicate bool) string {
 }
 
 func (t *ToolSet) addFinding() actool.CoreTool {
-	return writeRawTool("report_finding", "Record a confirmed finding, with evidence providing verifiable proof such as command output and logs. In a task context, pass the current intent_id. The returned finding_id is the standalone finding record ID; finding_node_id is the exploration node ID (the first line keeps that node number). A finding without bound traffic stays recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset host is bound (for non-HTTP goals, prove with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message).", obj(map[string]any{
+	required := []string{"vulnclass", "name", "severity", "summary"}
+	if t.ts != nil {
+		if launch, err := t.ts.LaunchOptions(context.Background()); err == nil && launch.StrictWebEvidence {
+			required = append(required, "observed_impact", "traffic_refs")
+		}
+	}
+	return writeRawTool("report_finding", "Record a confirmed finding, with evidence providing verifiable proof such as command output and logs. In strict_web_evidence tasks, a concrete observed_impact and task-owned proof or verification traffic_refs are required before registration; rejected leads belong in record_fact. In a task context, pass the current intent_id. The returned finding_id is the standalone finding record ID; finding_node_id is the exploration node ID (the first line keeps that node number). In ordinary tasks, a finding without bound traffic stays recorded and visible, but cannot close a goal via prove_goal until verified traffic matching its asset host is bound (for non-HTTP goals, prove with an observed tool_output fact tied to a recorded tool_result or an operator_input fact backed by a recorded operator message).", obj(map[string]any{
 		"vulnclass": str("vulnerability class"), "name": str("concise vulnerability name/title"), "severity": str("critical|high|medium|low"), "summary": str("finding summary"),
 		"intent_id": idp("the current task's intent id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "affected asset ids"},
 		"evidence":         str("evidence/PoC text"),
+		"observed_impact":  str("required when strict_web_evidence is enabled: the concrete positive effect visible in a cited proof response; use record_fact for rejected leads"),
 		"evidence_hint_id": idp("optional: the hint node ID in this task corresponding to this finding; automatically carries its structured traffic_refs; cannot reference an inherited hint or another finding's hint"),
-		"traffic_refs": map[string]any{"type": "array", "description": "optional; for HTTP/HTTPS findings, first search and verify entry by entry that the requests/responses actually support the finding's conclusion, then fill in real IDs in reproduction order. For TCP and other non-HTTP findings, or when nothing was captured or no exact record is found, omit or pass [] — it does not block reporting; explain why in evidence and provide other verifiable evidence. Don't guess IDs, infer association by domain/time, or re-probe just to pad the packet count. Roles: baseline = normal control / proof = vulnerability proof / verification = supplementary verification / supporting = auxiliary evidence.",
+		"traffic_refs": map[string]any{"type": "array", "description": "For HTTP/HTTPS findings, first search and verify entry by entry that the requests/responses support the finding's conclusion, then fill in real IDs in reproduction order. Strict web evidence tasks require at least one task-owned proof or verification response; without it, record a fact instead. In ordinary tasks, TCP and other non-HTTP findings, or claims without a capture, may omit refs and explain other verifiable evidence. Don't guess IDs, infer association by domain/time, or re-probe just to pad the packet count. Roles: baseline = normal control / proof = vulnerability proof / verification = supplementary verification / supporting = auxiliary evidence.",
 			"items": obj(map[string]any{"traffic_id": str("a real traffic ID returned by traffic_search"), "role": map[string]any{"type": "string", "enum": []string{"baseline", "proof", "verification", "supporting"}}, "note": str("how this traffic supports the finding's conclusion")}, "traffic_id")},
 		"cvss_vector":          str("optional: CVSS v3.1 base vector, e.g. CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H. The score and rating are computed from the vector; never supply a score. An invalid vector is dropped with an error note and the finding is still recorded; severity stays as given either way."),
 		"counterevidence":      str("optional: what you tested that did not work (variants, paths, or bypasses that were blocked or came back negative). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"confidence_rationale": str("optional: why the conclusion holds (which observation rules out the benign explanation). Fill it when your confidence is not high; omitting it never blocks reporting."),
 		"grants":               capabilityGrantsSchema(),
 		"force_register":       map[string]any{"type": "boolean", "description": "optional: register even though the advisory duplicate check would suppress this finding. Use it only after a suppression when the new evidence is in fact a distinct defect (different endpoint, parameter or root cause); the suppression answer says so and names the finding it matched."},
-	}, "vulnclass", "name", "severity", "summary"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+	}, required...), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		var a struct {
 			VulnClass, Name, Title, Severity, Summary, Evidence string
 			CVSSVector                                          json.RawMessage   `json:"cvss_vector"`
 			Counterevidence                                     string            `json:"counterevidence"`
+			ObservedImpact                                      string            `json:"observed_impact"`
 			ConfidenceRationale                                 string            `json:"confidence_rationale"`
 			ForceRegister                                       bool              `json:"force_register"`
 			Grants                                              []capabilityGrant `json:"grants"`
@@ -2173,18 +2199,88 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 		}
+		launch := db.TaskLaunchOptions{}
+		if t.taskID > 0 {
+			launch, err = t.ts.LaunchOptions(ctx)
+			if err != nil {
+				return actool.Errorf("cannot read task finding policy: " + err.Error()), nil
+			}
+		}
+		assetIDs := pidList(a.AssetIDs)
+		if launch.StrictWebEvidence {
+			if !findingTrafficBindingEnabled() || t.findingRecorder == nil {
+				return actool.Errorf("strict web evidence: same-task traffic binding is unavailable; finding NOT registered"), nil
+			}
+			if _, ok := t.findingRecorder.(FindingExchangeReader); !ok {
+				return actool.Errorf("strict web evidence: cited responses cannot be inspected; finding NOT registered"), nil
+			}
+			claim := db.RecordFindingInput{VulnClass: a.VulnClass, Name: a.Name}
+			// A small local model can omit observed_impact even after repeated
+			// correction. For CWE-209 only, the response oracle can supply the
+			// observation itself, but solely after it has seen the stack path and
+			// line number in a cited task-owned proof response.
+			if strings.TrimSpace(a.ObservedImpact) == "" {
+				if class, judge := impactClassOf(claim); class == impactClassErrorDisclosure && judge != nil && t.checkFindingImpact(ctx, claim, refs).shown {
+					a.ObservedImpact = "The cited error response exposed an internal server file path and line number."
+				}
+			}
+			if err := validateStrictWebFinding(a.Name, a.Summary, a.ObservedImpact, refs); err != nil {
+				return actool.Errorf(err.Error() + "; finding NOT registered"), nil
+			}
+			if class, _ := impactClassOf(claim); class == impactClassErrorDisclosure {
+				// A path disclosure does not prove arbitrary file read or any other
+				// capability. Do not promote model-proposed grants from this finding.
+				a.Grants = nil
+			}
+			if len(assetIDs) > 0 {
+				if t.as == nil || t.taskID <= 0 {
+					return actool.Errorf("strict web evidence: task asset scope is unavailable; finding NOT registered"), nil
+				}
+				assets, err := t.as.GetByIDsInScope(t.taskID, assetIDs)
+				if err != nil {
+					return actool.Errorf("strict web evidence: cannot check task asset scope: " + err.Error()), nil
+				}
+				allowed := make(map[int64]bool, len(assets))
+				for _, asset := range assets {
+					allowed[asset.ID] = true
+				}
+				for _, id := range assetIDs {
+					if !allowed[id] {
+						return actool.Errorf(fmt.Sprintf("strict web evidence: asset_id %d is outside this task's asset scope; omit it or use list_assets for this task; finding NOT registered", id)), nil
+					}
+				}
+			}
+			a.Evidence = strings.TrimSpace(a.Evidence + "\nObserved impact: " + strings.TrimSpace(a.ObservedImpact))
+		}
 		// A report that began is finished, also when a sibling branch wins meanwhile.
 		ctx, done := finishReport(ctx)
 		defer done()
 		// The cited exchanges are read before anything is recorded or granted
 		// (agent/impact_oracle.go).
-		impact := t.checkFindingImpact(ctx, db.RecordFindingInput{VulnClass: a.VulnClass, Name: a.Name}, refs)
-		repair := t.pocRepair(ctx, db.RecordFindingInput{VulnClass: a.VulnClass, Name: a.Name}, refs, impact)
+		claim := db.RecordFindingInput{VulnClass: a.VulnClass, Name: a.Name}
+		if launch.StrictWebEvidence {
+			if _, _, ambiguous := impactClassOfDetailed(claim); ambiguous {
+				return actool.Errorf("strict web evidence: finding claims multiple recognized impact classes; report each independently with its own proof; finding NOT registered"), nil
+			}
+		}
+		impact := t.checkFindingImpact(ctx, claim, refs)
+		repair := t.pocRepair(ctx, claim, refs, impact)
 		if impact.refuse != "" {
 			return actool.Errorf(impactPrefix + impact.refuse + " The finding was NOT registered." + impactAdvice + repair.refusal()), nil
 		}
+		if launch.StrictWebEvidence && impactJudge(claim) != nil && !impact.shown {
+			return actool.Errorf("strict web evidence: cited proof did not establish the claimed impact; finding NOT registered. " + impact.doubt), nil
+		}
 		if impact.doubt != "" {
 			a.Counterevidence = strings.TrimSpace(a.Counterevidence + "\n" + impactPrefix + impact.doubt)
+		}
+		strictCWE209 := false
+		if launch.StrictWebEvidence && impact.shown {
+			class, _ := impactClassOf(claim)
+			strictCWE209 = class == impactClassErrorDisclosure
+		}
+		if strictCWE209 {
+			defer lockStrictCWE209Report(t.taskID)()
 		}
 		decoyDoubt := t.checkFindingDecoys(ctx, a.Name, refs)
 		if decoyDoubt != "" {
@@ -2192,6 +2288,56 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		if pid(a.IntentID) <= 0 { // as for facts: a tournament is decided by what a branch yielded
 			a.IntentID = strconv.AppendInt(nil, t.runningIntent(), 10)
+		}
+		// A worker's claimed intent can provide the one target the model omitted.
+		// Do not infer across multiple targets, an explicit empty list, or another
+		// intent: a wrong anchor could make unrelated traffic satisfy prove_goal.
+		if len(assetIDs) == 0 && t.as != nil {
+			var fields map[string]json.RawMessage
+			_ = json.Unmarshal(in, &fields)
+			specified := false
+			for key := range fields {
+				if strings.EqualFold(key, "asset_ids") {
+					specified = true
+					break
+				}
+			}
+			if owner := t.runningIntent(); !specified && owner > 0 && pid(a.IntentID) == owner {
+				if intent, err := t.ts.GetNode(owner); err == nil && intent != nil {
+					if inherited := intentAssetIDs(intent); len(inherited) == 1 {
+						if live, err := t.as.GetByIDsInScope(t.taskID, inherited); err == nil && len(live) == 1 && live[0].ID == inherited[0] {
+							assetIDs = inherited
+						}
+					} else if launch.StrictWebEvidence && len(inherited) > 1 {
+						if id := strictUniqueServiceForProof(ctx, t.taskID, inherited, t.as, refs, t.findingRecorder.(FindingExchangeReader)); id > 0 {
+							assetIDs = []int64{id}
+						}
+					}
+				}
+			}
+		}
+		// The current intent may have supplied the final asset anchor above.
+		// Match proof traffic after that inference, as well as for explicit IDs.
+		if launch.StrictWebEvidence && len(assetIDs) > 0 {
+			if t.as == nil || t.taskID <= 0 {
+				return actool.Errorf("strict web evidence: task asset scope is unavailable; finding NOT registered"), nil
+			}
+			assets, err := t.as.GetByIDsInScope(t.taskID, assetIDs)
+			if err != nil {
+				return actool.Errorf("strict web evidence: final asset anchor is outside this task's scope; finding NOT registered"), nil
+			}
+			allowed := make(map[int64]bool, len(assets))
+			for _, asset := range assets {
+				allowed[asset.ID] = true
+			}
+			for _, id := range assetIDs {
+				if !allowed[id] {
+					return actool.Errorf("strict web evidence: final asset anchor is outside this task's scope; finding NOT registered"), nil
+				}
+			}
+			if err := strictProofMatchesServices(ctx, t.taskID, assets, refs, t.findingRecorder.(FindingExchangeReader)); err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
 		}
 		// Call it before anything wakes the planner, whose next round is computed
 		// from the grants. A duplicate proves the same powers as the finding it
@@ -2203,14 +2349,14 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			if n, err := t.ts.GetNode(node); err != nil || n == nil || n.Kind != db.KindFinding {
 				return nil
 			}
-			return t.grantCapabilities(a.Grants, node, pid(a.IntentID), true, a.Summary, pidList(a.AssetIDs))
+			return t.grantCapabilities(a.Grants, node, pid(a.IntentID), true, a.Summary, assetIDs)
 		}
 		// A bad CVSS vector must never lose a confirmed finding: validate
 		// here, drop an invalid or non-string vector, record the finding
 		// without it, and report the rejection in the result. Severity is
 		// untouched.
 		cvssVector, cvssErr := decodeCVSSVectorInput(a.CVSSVector)
-		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, CVSSVector: cvssVector}
+		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: assetIDs, Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale, CVSSVector: cvssVector}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
 		// main-model turn. A confident duplicate is not registered a second time —
@@ -2221,9 +2367,16 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		// force_register is the way back out of a wrong suppression: without it the
 		// advice "register it again if it is distinct" is unactionable, because the
 		// retry hits the same check and is suppressed again.
-		if a.ForceRegister {
+		dup, hasDup := findingFingerprintMatch{}, false
+		if strictCWE209 {
+			dup, hasDup = t.strictCWE209Duplicate(ctx, refs, input.AssetIDs)
+		}
+		if !hasDup && !a.ForceRegister {
+			dup, hasDup = t.fingerprintDuplicate(input)
+		}
+		if a.ForceRegister && !hasDup {
 			slog.Info("[triage] override: force_register set, registering without duplicate check", "candidate", a.Name)
-		} else if dup, ok := t.fingerprintDuplicate(input); ok {
+		} else if hasDup {
 			res := map[string]any{
 				"duplicate_of_finding_id":      dup.FindingID,
 				"duplicate_of_finding_node_id": dup.NodeID,
@@ -2807,7 +2960,16 @@ func formatRecordFactResult(batch bool, ids []int64, errs map[string]string, sco
 		}
 		return actool.Text(fmt.Sprintf("fact recorded: %d", ids[0])), nil
 	}
-	out := map[string]any{"ids": ids}
+	savedCount := 0
+	for _, id := range ids {
+		if id > 0 {
+			savedCount++
+		}
+	}
+	out := map[string]any{"ids": ids, "saved_count": savedCount, "recorded": savedCount > 0}
+	if savedCount == 0 {
+		out["status"] = "NO_FACTS_RECORDED"
+	}
 	if len(scopeWarnings) > 0 {
 		out["scope_audit_warning"] = strings.Join(scopeWarnings, " | ")
 		if maxOpenCells > 0 {
@@ -2821,6 +2983,50 @@ func formatRecordFactResult(batch bool, ids []int64, errs map[string]string, sco
 	result, err := jsonResult(out)
 	result.IsError = len(errs) > 0
 	return result, err
+}
+
+// annotateRecordedFactProvenance makes the server's verification decision visible
+// immediately to a batch caller. A saved but downgraded fact must not look like
+// goal-ready observed evidence just because record_fact returned an ID.
+func (t *ToolSet) annotateRecordedFactProvenance(res actool.Result, ids []int64) actool.Result {
+	var out map[string]any
+	if err := json.Unmarshal([]byte(res.Flatten()), &out); err != nil || t.ts == nil {
+		return res
+	}
+	verification := make(map[string]any)
+	for i, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		node, err := t.ts.GetNode(id)
+		if err != nil || node == nil {
+			verification[strconv.Itoa(i)] = map[string]any{"status": "unavailable; do not assume verified"}
+			continue
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(node.Payload, &payload); err != nil {
+			verification[strconv.Itoa(i)] = map[string]any{"status": "unavailable; do not assume verified"}
+			continue
+		}
+		item := map[string]any{"id": id}
+		for _, key := range []string{"source", "confidence", "provenance", "provenance_note"} {
+			if value, ok := payload[key]; ok {
+				item[key] = value
+			}
+		}
+		verification[strconv.Itoa(i)] = item
+	}
+	if len(verification) == 0 {
+		return res
+	}
+	out["verification"] = verification
+	out["verification_note"] = "A fact can prove a goal only with task-scoped observed tool_output or verified operator_input provenance. If a tool_output fact was downgraded, quote an exact line from one recorded tool result in a new fact; do not retry successful indices unchanged."
+	annotated, err := jsonResult(out)
+	if err != nil {
+		return res
+	}
+	annotated.IsError = res.IsError
+	return annotated
 }
 
 // runningIntent is the intent this ToolSet works for (the worker's claimed
@@ -2846,6 +3052,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 		"  · confidence = observed (seen directly in output) | inferred (inferred from phenomena).\n"+
 		"  · source = where the content came from: target_response (content the target itself returned: page bodies, headers, error messages, banners, even when a tool fetched it) | tool_output (a tool's own result about the target: port states, scanner verdicts, status codes, timings) | third_party_intel (OSINT, CVE databases, public reports) | operator_input (given by the human operator) |       inference (your own reasoning; the default when omitted). Any other value is refused.\n"+
 		"  · **evidence is checked against this intent's recorded activity**: every evidence line must appear verbatim in the one tool output it quotes (a line under 12 characters must be a whole output line), and text you wrote into a tool's input does not count. Shell and other free-text tool output can relay a target's words and cannot prove a goal by themselves. For operator_input, quote the operator's message to this intent.\n"+
+		"  · For HTTP status, method, URL and size, use traffic_search for compact measured metadata when a large response spills. Quote an exact contiguous substring of its recorded JSON output that includes the capture ID and measured status or size; do not fabricate raw HTTP header lines or use a request-count estimate as evidence. Inspect the returned verification status before asking the planner to prove_goal.\n"+
 		"  · **Negative conclusions** (not injectable / port closed / no entry found / 403 denied, etc.) state only \"observation + tentative reading\" — state what you actually saw, set outcome=\"negative\", and fill observation_scope ({host, path, method, actor, status_code, untested_dimensions}) so a single-actor or single-method failure is never misread as closing untested identities or methods; whether to abandon the direction is for the planner to decide globally; always provide evidence, mark inferred when the means weren't exhausted or the evidence is weak (including probed only once, looks-like), and mark observed only when truly exhausted and directly seen."+
 		recordFactContractNote,
 		recordFactSchema(),
@@ -2898,6 +3105,9 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 			}
 
 			res, err := formatRecordFactResult(batch, ids, errs, scopeWarnings, maxOpenCells)
+			if err == nil && batch {
+				res = t.annotateRecordedFactProvenance(res, ids)
+			}
 			if err == nil && len(granted) > 0 {
 				raw, _ := json.Marshal(granted)
 				isError := res.IsError

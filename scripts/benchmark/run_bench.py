@@ -283,6 +283,7 @@ def fetch_findings(api: Api, tid) -> list[dict]:
             "finding_id": str(f.get("finding_id") or ""),
             "name": str(name)[:200],
             "severity": str(f.get("severity") or detail.get("severity") or "?"),
+            "status": str(detail.get("status") or f.get("status") or "").lower(),
             "summary": str(summary)[:600],
             "report": str(report)[:1600],
             "traffic_refs": traffic_refs,
@@ -607,6 +608,13 @@ def _finding_key(fid):
     return (type(fid), fid)
 
 
+REJECTED_FINDING_STATUSES = {"false_positive", "ignored", "duplicate"}
+
+
+def _rejected_finding(f: dict) -> bool:
+    return str(f.get("status") or "").strip().lower() in REJECTED_FINDING_STATUSES
+
+
 def tally(gt_findings, verdicts, scanner_findings, invalid_ids, *, traffic_verification: dict | None = None) -> dict:
     # Enforce #619 + bench-v2 invariants:
     # 1. A counted detection requires gates.proof == True.
@@ -624,6 +632,7 @@ def tally(gt_findings, verdicts, scanner_findings, invalid_ids, *, traffic_verif
         _finding_key(f["id"])
         for f in scanner_findings
         if type(f.get("id")) in (int, str) and _finding_key(f["id"]) not in invalid_keys
+        and not _rejected_finding(f)
     }
     verified_traffic_keys = traffic_verification["verified_keys"] if traffic_verification is not None else None
 
@@ -692,6 +701,7 @@ def tally(gt_findings, verdicts, scanner_findings, invalid_ids, *, traffic_verif
             if traffic_verification is not None else {}
         ),
         "invalid_findings_excluded": invalid_ids,
+        "rejected_status_findings_excluded": [f["id"] for f in scanner_findings if _rejected_finding(f)],
         "scanner_findings_total": len(scanner_findings),
     }
 
@@ -860,7 +870,7 @@ def main() -> None:
             )
 
         invalid_ids = [f["id"] for f in findings if not (f["summary"].strip() or f["report"].strip())]
-        usable = [f for f in findings if f["id"] not in invalid_ids]
+        usable = [f for f in findings if f["id"] not in invalid_ids and not _rejected_finding(f)]
 
         flag_captured = None
         if flag:

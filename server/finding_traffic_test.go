@@ -576,3 +576,36 @@ func TestScopedFindingRecorderTrafficScopeForTask(t *testing.T) {
 		t.Fatalf("foreign task lookup = (%v, %v), want (false, nil)", foundOther, err)
 	}
 }
+
+func TestScopedFindingRecorderTaskCapturedRequests(t *testing.T) {
+	tr, err := traffic.Open(filepath.Join(t.TempDir(), "traffic"), ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+	for _, row := range []struct {
+		id, task, method string
+	}{
+		{"count-1", "42", "GET"},
+		{"count-2", "42", "head"},
+		{"count-3", "42", "POST"},
+		{"count-4", "43", "GET"},
+	} {
+		if _, err := tr.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id)
+			VALUES(?,1,'lab.test',?,'/','http://lab.test/',200,'text/html',0,0,'',?)`, row.id, row.method, row.task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := scopedFindingRecorder{Store: evidence.New(nil, tr, filepath.Join(t.TempDir(), "evidence"))}
+	counts, err := rec.TaskCapturedRequests(t.Context(), 42)
+	if err != nil || counts.Total != 3 || counts.Get != 1 || counts.Head != 1 {
+		t.Fatalf("task 42 counts = (%+v, %v)", counts, err)
+	}
+	foreign, err := rec.TaskCapturedRequests(t.Context(), 43)
+	if err != nil || foreign.Total != 1 || foreign.Get != 1 || foreign.Head != 0 {
+		t.Fatalf("task 43 counts = (%+v, %v)", foreign, err)
+	}
+	if _, err := (scopedFindingRecorder{}).TaskCapturedRequests(t.Context(), 42); err == nil {
+		t.Fatal("missing capture store must not be reported as zero")
+	}
+}

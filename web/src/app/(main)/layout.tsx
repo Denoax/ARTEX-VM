@@ -45,7 +45,8 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
     if (auth.getToken()) {
       setAuthed(true);
       const checkMode = () => {
-        api.health()
+        api
+          .health()
           .then((health) => {
             if (!active) return;
             setControllerOnly(health.controller_only === true);
@@ -97,7 +98,9 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
       <div className="min-h-dvh bg-background">
         <header className="flex items-center justify-between border-b px-6 py-4">
           <span className="text-sm font-semibold">ARTEX · VM controller</span>
-          <Button size="sm" variant="outline" onClick={() => void signOut()}>Sign out</Button>
+          <Button size="sm" variant="outline" onClick={() => void signOut()}>
+            Sign out
+          </Button>
         </header>
         <main className="mx-auto flex max-w-5xl flex-col gap-4 p-6">
           <div>

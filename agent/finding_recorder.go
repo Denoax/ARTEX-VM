@@ -47,6 +47,18 @@ type TaskTrafficCaptureChecker interface {
 	TrafficExistsForTask(ctx context.Context, taskID int64, trafficID string) (bool, error)
 }
 
+// TaskCapturedRequestCounter reports completed exchanges owned by one task.
+// These counts are a coordination aid, not a pre-send request limit.
+type TaskCapturedRequestCounter interface {
+	TaskCapturedRequests(ctx context.Context, taskID int64) (CapturedRequestCounts, error)
+}
+
+type CapturedRequestCounts struct {
+	Total int `json:"total"`
+	Get   int `json:"get"`
+	Head  int `json:"head"`
+}
+
 func (t *ToolSet) SetFindingRecorder(r FindingRecorder)   { t.findingRecorder = r }
 func (w *Worker) SetFindingRecorder(r FindingRecorder)    { w.findingRecorder = r }
 func (p *Planner) SetFindingRecorder(r FindingRecorder)   { p.findingRecorder = r }

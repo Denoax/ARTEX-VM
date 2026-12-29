@@ -9,6 +9,10 @@ import (
 // payload of the task's origin node: that node is written once, in the transaction
 // that creates the task, and archive and restore carry it whole.
 type TaskLaunchOptions struct {
+	// StrictWebEvidence makes response-backed web tasks refuse an unproven
+	// report_finding before it can appear as a dashboard vulnerability. It is
+	// opt-in so offline and staged reporting tasks keep their existing flow.
+	StrictWebEvidence bool `json:"strict_web_evidence,omitempty"`
 	// EscalationLLMProfileID is the LLM profile of stall escalation. nil = the
 	// deployment default (ARTEX_ESCALATION_LLM_PROFILE), 0 = off for this task.
 	EscalationLLMProfileID *int64 `json:"escalation_llm_profile_id,omitempty"`
@@ -29,6 +33,9 @@ const MaxBootstrapGraceSeconds = 600
 func (s *ExplorationStore) LaunchOptions(ctx context.Context) (TaskLaunchOptions, error) {
 	var raw []byte
 	var out TaskLaunchOptions
+	if s == nil || s.db == nil {
+		return out, nil
+	}
 	if err := s.db.QueryRowContext(ctx, `SELECT payload FROM exploration_nodes
 WHERE exploration_id=$1 AND kind='fact' AND state='origin' ORDER BY id LIMIT 1`, s.expID).Scan(&raw); err != nil {
 		return out, err

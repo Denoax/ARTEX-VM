@@ -564,6 +564,13 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	if err != nil {
 		return nil, 0, err
 	}
+	// A 407 is a proxy authentication response, not a trustworthy observation
+	// about the target. The recording proxy can return it before a request ever
+	// reaches the origin. Do not seed the task graph with a false target fact.
+	if resp.StatusCode == http.StatusProxyAuthRequired {
+		resp.Body.Close()
+		return nil, 0, errors.New("target fingerprint blocked by proxy authentication (HTTP 407); no target fact recorded")
+	}
 	bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, traffic.FingerprintRecordBodyLimit))
 	resp.Body.Close()
 	if readErr != nil {

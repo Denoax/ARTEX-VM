@@ -47,18 +47,20 @@ type impactVerdict struct {
 }
 
 var (
-	impactRedirectRe  = regexp.MustCompile(` open redirect(?:ion)? | unvalidated (?:url )?redirect | url redirection to untrusted | cwe 601 `)
-	impactXSSRe       = regexp.MustCompile(` xss | cross site scripting | cwe 79 `)
-	impactStoredXSSRe = regexp.MustCompile(` (?:stored|persistent) `)
-	impactAccessRe    = regexp.MustCompile(` idor | bola | bfla | insecure direct object | broken (?:object|function) level | cwe 639 `)
-	impactSQLiRe      = regexp.MustCompile(` sql injection | sqli | cwe 0*89 `)
-	impactSSTIRe      = regexp.MustCompile(` ssti | template injection | cwe 0*1336 `)
-	impactRCERe       = regexp.MustCompile(` rce | cmdi | remote (?:code|command) execution | command injection | os command | code injection | cwe 0*(?:77|78|94) `)
-	impactLFIRe       = regexp.MustCompile(` lfi | local file inclusion | (?:path|directory) traversal | arbitrary file read | cwe 0*(?:22|73|98) `)
-	impactSSRFRe      = regexp.MustCompile(` ssrf | server side request forgery | cwe 0*918 `)
-	impactXXERe       = regexp.MustCompile(` xxe | xml external entit(?:y|ies) | cwe 0*611 `)
-	impactJWTRe       = regexp.MustCompile(` jwt | json web token | algorithm confusion | alg none | cwe 0*347 `)
-	impactRaceRe      = regexp.MustCompile(` race condition | toctou | limit overrun | double spend | cwe 0*(?:362|367) `)
+	impactRedirectRe        = regexp.MustCompile(` open redirect(?:ion)? | unvalidated (?:url )?redirect | url redirection to untrusted | cwe 601 `)
+	impactXSSRe             = regexp.MustCompile(` xss | cross site scripting | cwe 79 `)
+	impactStoredXSSRe       = regexp.MustCompile(` (?:stored|persistent) `)
+	impactAccessRe          = regexp.MustCompile(` idor | bola | bfla | insecure direct object | broken (?:object|function) level | cwe 639 `)
+	impactSQLiRe            = regexp.MustCompile(` sql injection | sqli | cwe 0*89 `)
+	impactSSTIRe            = regexp.MustCompile(` ssti | template injection | cwe 0*1336 `)
+	impactRCERe             = regexp.MustCompile(` rce | cmdi | remote (?:code|command) execution | command injection | os command | code injection | cwe 0*(?:77|78|94) `)
+	impactLFIRe             = regexp.MustCompile(` lfi | local file inclusion | (?:path|directory) traversal | arbitrary file read | cwe 0*(?:22|73|98) `)
+	impactSSRFRe            = regexp.MustCompile(` ssrf | server side request forgery | cwe 0*918 `)
+	impactXXERe             = regexp.MustCompile(` xxe | xml external entit(?:y|ies) | cwe 0*611 `)
+	impactJWTRe             = regexp.MustCompile(` jwt | json web token | algorithm confusion | alg none | cwe 0*347 `)
+	impactRaceRe            = regexp.MustCompile(` race condition | toctou | limit overrun | double spend | cwe 0*(?:362|367) `)
+	impactErrorDisclosureRe = regexp.MustCompile(` cwe 0*209 | stack trace | internal (?:file )?path (?:disclosure|exposure) `)
+	impactStackPathRe       = regexp.MustCompile(`(?i)(?:\bat\s+(?:[^\r\n()]{0,120}\()?|file\s+["']?)/(?:[a-z0-9._-]+/){2,}[a-z0-9._-]+:\d+`)
 
 	// Classes that share their words with one above and show in another way.
 	impactNotSQLiRe = regexp.MustCompile(` no sql | mongo\w* `)
@@ -130,13 +132,14 @@ func (t *ToolSet) checkFindingImpact(ctx context.Context, in db.RecordFindingInp
 
 // Names of the judged classes.
 const (
-	impactClassSQLi = "sqli"
-	impactClassSSTI = "ssti"
-	impactClassRCE  = "rce"
-	impactClassLFI  = "lfi"
-	impactClassSSRF = "ssrf"
-	impactClassXXE  = "xxe"
-	impactClassRace = "race"
+	impactClassSQLi            = "sqli"
+	impactClassSSTI            = "ssti"
+	impactClassRCE             = "rce"
+	impactClassLFI             = "lfi"
+	impactClassSSRF            = "ssrf"
+	impactClassXXE             = "xxe"
+	impactClassRace            = "race"
+	impactClassErrorDisclosure = "error_disclosure"
 )
 
 // impactCallbackClasses are those that a callback shows.
@@ -152,6 +155,13 @@ func impactJudge(in db.RecordFindingInput) func([]citedExchange) impactVerdict {
 // impactClassOf returns the claimed class and its check, nothing for a class
 // without a check or for a claim of several.
 func impactClassOf(in db.RecordFindingInput) (class string, judge func([]citedExchange) impactVerdict) {
+	class, judge, _ = impactClassOfDetailed(in)
+	return class, judge
+}
+
+// impactClassOfDetailed also marks a claim of multiple recognized classes so
+// strict evidence tasks can refuse a finding that has no single proof check.
+func impactClassOfDetailed(in db.RecordFindingInput) (class string, judge func([]citedExchange) impactVerdict, ambiguous bool) {
 	words := func(s string) string { return " " + strings.ReplaceAll(normalizeFingerprintToken(s), "_", " ") + " " }
 	claim := words(in.VulnClass + " " + in.Name)
 	quiet := impactQuietRe.MatchString(claim)
@@ -179,20 +189,28 @@ func impactClassOf(in db.RecordFindingInput) (class string, judge func([]citedEx
 		{impactClassXXE, false, impactXXERe, nil, func(x cites) impactVerdict { return judgeSSRF(x, "an XML external entity") }},
 		{"jwt", false, impactJWTRe, impactNotJWTRe, judgeJWT},
 		{impactClassRace, false, impactRaceRe, nil, judgeRace},
+		{impactClassErrorDisclosure, true, impactErrorDisclosureRe, nil, judgeErrorDisclosure},
 	} {
 		if c.re.MatchString(claim) && (c.not == nil || !c.not.MatchString(claim)) {
 			found = append(found, c)
 		}
 	}
 	if len(found) != 1 {
-		return "", nil
+		return "", nil, len(found) > 1
 	}
 	c := found[0]
+	// A JWT finding whose name mentions a stack trace is not itself a
+	// CWE-209 finding. The JWT checker intentionally abstains on such names;
+	// do not let the disclosure checker silently take over that claim.
+	if c.class == impactClassErrorDisclosure && impactJWTRe.MatchString(words(in.VulnClass)) &&
+		!impactErrorDisclosureRe.MatchString(words(in.VulnClass)) {
+		return "", nil, false
+	}
 	if c.byName {
-		return c.class, c.judge
+		return c.class, c.judge, false
 	}
 	if in.VulnClass != "" && !c.re.MatchString(words(in.VulnClass)) {
-		return "", nil // a finding of another class, whose name mentions this one
+		return "", nil, false // a finding of another class, whose name mentions this one
 	}
 	return c.class, func(cited cites) impactVerdict {
 		v := c.judge(cited)
@@ -206,7 +224,7 @@ func impactClassOf(in db.RecordFindingInput) (class string, judge func([]citedEx
 			}
 		}
 		return v
-	}
+	}, false
 }
 
 // impactProofMask returns the exchanges cited to show the vulnerability along
@@ -242,6 +260,23 @@ func impactProofMask(cited []citedExchange) ([]citedExchange, []bool) {
 func impactProofs(cited []citedExchange) []citedExchange {
 	proofs, _ := impactProofMask(cited)
 	return proofs
+}
+
+// A bare 500 is not a disclosure. A proof response with an internal stack
+// frame establishes this particular effect. Other CWE-209 variants need
+// independent review, so absence of a stack is doubt rather than a blanket
+// refusal for ordinary tasks. Strict tasks require a shown effect.
+func judgeErrorDisclosure(cited []citedExchange) impactVerdict {
+	proofs := impactProofs(cited)
+	if len(proofs) == 0 {
+		return impactVerdict{doubt: "the cited exchanges contain no proof response"}
+	}
+	for _, x := range proofs {
+		if x.Answer.Status >= 400 && impactStackPathRe.Match(x.Answer.Body) {
+			return impactVerdict{shown: true}
+		}
+	}
+	return impactVerdict{doubt: "the cited error response does not show an internal stack path with a line number; a status code alone is not proof of information exposure"}
 }
 
 func (x citedExchange) header(name string) string {

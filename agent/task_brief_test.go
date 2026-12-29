@@ -15,6 +15,17 @@ import (
 	"github.com/Autumn-27/norma/llm"
 )
 
+type taskBriefCounterRecorder struct{ seenTaskID int64 }
+
+func (*taskBriefCounterRecorder) Record(context.Context, db.RecordFindingInput, []db.TrafficRef) (*db.RecordedFinding, error) {
+	return nil, nil
+}
+
+func (r *taskBriefCounterRecorder) TaskCapturedRequests(_ context.Context, taskID int64) (CapturedRequestCounts, error) {
+	r.seenTaskID = taskID
+	return CapturedRequestCounts{Total: 9, Get: 7, Head: 1}, nil
+}
+
 // Store-free regression for the holder-summary marker neutralization. The
 // add_intent integration test below also covers the result wrapper.
 func TestCheckActiveLeaseForNewIntentNeutralizesForgedHolderSummary(t *testing.T) {
@@ -132,8 +143,13 @@ func TestTaskBriefAndCompetingMutatingIntentRejection(t *testing.T) {
 	workerTS.SetTaskID(task.ID)
 	workerTS.SetAssetStore(as, as.Companies())
 	workerTS.SetStatefulGuard(sg)
+	counter := &taskBriefCounterRecorder{}
+	workerTS.SetFindingRecorder(counter)
 
 	brief := workerTS.taskBriefData(t.Context())
+	if counter.seenTaskID != task.ID || brief.CapturedRequests == nil || brief.CapturedRequests.Total != 9 || brief.CapturedRequests.Get != 7 || brief.CapturedRequests.Head != 1 {
+		t.Fatalf("task-scoped captured counts missing from brief: %+v", brief.CapturedRequests)
+	}
 	if len(brief.ActiveGoals) != 1 || len(brief.OpenAndRunningIntents) != 1 || len(brief.LeaseStatus) != 1 {
 		t.Fatalf("unexpected brief top fields: %+v", brief)
 	}
@@ -145,7 +161,7 @@ func TestTaskBriefAndCompetingMutatingIntentRejection(t *testing.T) {
 	}
 
 	rendered := renderWorkerTaskBrief(brief, newDataEnvelope())
-	for _, want := range []string{"[task_brief", "Capture flag 2", "work#1", "edge.lab.local", "Confirmed IDOR on supersedes"} {
+	for _, want := range []string{"[task_brief", "Capture flag 2", "work#1", "edge.lab.local", "Confirmed IDOR on supersedes", `"captured_requests":{"total":9,"get":7,"head":1}`} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("rendered task_brief missing %q: %s", want, rendered)
 		}

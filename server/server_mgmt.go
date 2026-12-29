@@ -336,6 +336,25 @@ func (s *Server) waitTaskQuiescent(ctx context.Context, taskID string) error {
 
 // ---------- agents ----------
 
+var guestDefaultChatAgentPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+func (s *Server) guestDefaultChatAgent(ags []*db.Agent) string {
+	if s.controllerOnly || os.Getenv("ARTEX_GUEST_FULL_VM_TOOLS") != "1" ||
+		os.Getenv("ARTEX_SANDBOX") != "off" || os.Getenv("ARTEX_ALLOW_UNISOLATED") != "1" {
+		return ""
+	}
+	key := os.Getenv("ARTEX_DEFAULT_CHAT_AGENT")
+	if !guestDefaultChatAgentPattern.MatchString(key) {
+		return ""
+	}
+	for _, a := range ags {
+		if a != nil && a.Key == key && a.Enabled && (!a.Builtin || a.Role == "assistant") {
+			return key
+		}
+	}
+	return ""
+}
+
 func (s *Server) pgListAgents(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -355,7 +374,11 @@ func (s *Server) pgListAgents(w http.ResponseWriter, r *http.Request) {
 			dtos[i].ToolCount = tools[ags[i].Key]
 		}
 	}
-	writeJSON(w, 200, map[string]any{"agents": dtos})
+	out := map[string]any{"agents": dtos}
+	if key := s.guestDefaultChatAgent(ags); key != "" {
+		out["default_chat_agent"] = key
+	}
+	writeJSON(w, 200, out)
 }
 
 // pgCreateAgent creates a CUSTOM conversational agent (builtin=false, role

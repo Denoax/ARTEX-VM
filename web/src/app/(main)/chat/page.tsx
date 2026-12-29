@@ -58,7 +58,11 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import { nextSelectedIdForAgentFilter, resolveDraftAgentKey } from "@/lib/chat-agent-filter";
+import {
+  nextSelectedIdForAgentFilter,
+  resolveDraftAgentKey,
+  resolveDraftDefaultAgentKey,
+} from "@/lib/chat-agent-filter";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, removeLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
@@ -382,22 +386,34 @@ function LLMProfileRow({
 function DraftChat({
   agents,
   profiles,
-  defaultAgentKey = null,
+  agentFilterKey = null,
+  configuredDefaultAgentKey = null,
   onStarted,
 }: {
   agents: Agent[];
   profiles: LLMProfile[];
-  defaultAgentKey?: string | null;
+  agentFilterKey?: string | null;
+  configuredDefaultAgentKey?: string | null;
   onStarted: (c: Conversation, pending?: { input?: string; attachments?: ChatAttachment[] }, select?: boolean) => void;
 }) {
   const [state, dispatch] = React.useReducer(draftChatReducer, null, () => ({
     ...initialDraftChatState,
-    form: { ...initialDraftChatState.form, agentKey: resolveDraftAgentKey("", agents, defaultAgentKey, true) },
+    form: {
+      ...initialDraftChatState.form,
+      agentKey: resolveDraftAgentKey(
+        "",
+        agents,
+        resolveDraftDefaultAgentKey(agentFilterKey, configuredDefaultAgentKey, agents),
+        true,
+      ),
+    },
   }));
   const { agentKey, llmProfileId, input } = state.form;
   const sending = state.requests.send.pending;
   const uploading = state.requests.upload.pending;
-  const prevDefaultAgentKey = React.useRef<string | null>(defaultAgentKey);
+  const prevAgentFilterKey = React.useRef<string | null>(agentFilterKey);
+  const prevConfiguredDefaultKey = React.useRef<string | null>(configuredDefaultAgentKey);
+  const manuallyPickedAgent = React.useRef(false);
   // False once the user has left this draft while a request was still pending.
   const mounted = React.useRef(true);
   React.useEffect(() => {
@@ -407,13 +423,22 @@ function DraftChat({
     };
   }, []);
 
-  // Default to the active agent filter (falling back to Auto) on load and
-  // whenever the sidebar agent filter changes.
+  // A sidebar filter change resets the picker. An asynchronously loaded guest
+  // default does so only until the user has chosen an agent manually.
   React.useEffect(() => {
-    const filterChanged = prevDefaultAgentKey.current !== defaultAgentKey;
-    prevDefaultAgentKey.current = defaultAgentKey;
-    dispatch({ type: "agentDefaultsChanged", agents, defaultAgentKey, filterChanged });
-  }, [agents, defaultAgentKey]);
+    const filterChanged = prevAgentFilterKey.current !== agentFilterKey;
+    const configuredChanged = prevConfiguredDefaultKey.current !== configuredDefaultAgentKey;
+    prevAgentFilterKey.current = agentFilterKey;
+    prevConfiguredDefaultKey.current = configuredDefaultAgentKey;
+    if (filterChanged) manuallyPickedAgent.current = false;
+    const defaultAgentKey = resolveDraftDefaultAgentKey(agentFilterKey, configuredDefaultAgentKey, agents);
+    dispatch({
+      type: "agentDefaultsChanged",
+      agents,
+      defaultAgentKey,
+      filterChanged: filterChanged || (configuredChanged && !manuallyPickedAgent.current),
+    });
+  }, [agents, agentFilterKey, configuredDefaultAgentKey]);
 
   const agent = agents.find((a) => a.key === agentKey);
 
@@ -455,7 +480,13 @@ function DraftChat({
   }
 
   const agentPicker = (
-    <Select value={agentKey} onValueChange={(key) => dispatch({ type: "agentChanged", agentKey: key })}>
+    <Select
+      value={agentKey}
+      onValueChange={(key) => {
+        manuallyPickedAgent.current = true;
+        dispatch({ type: "agentChanged", agentKey: key });
+      }}
+    >
       <SelectTrigger className="w-full sm:w-40" aria-label={t("Select an agent…")}>
         <SelectValue placeholder={t("Select an agent…")} />
       </SelectTrigger>
@@ -1145,6 +1176,7 @@ function AgentGroupHeader({
 
 export default function ChatPage() {
   const [state, dispatch] = React.useReducer(chatPageReducer, undefined, initChatPageState);
+  const [guestDefaultAgentKey, setGuestDefaultAgentKey] = React.useState<string | null>(null);
   const { agents, profiles } = state.catalog;
   const { items: convs, loaded: convsLoaded } = state.list;
   const [conversationID] = useQueryState("c", "");
@@ -1198,8 +1230,11 @@ export default function ChatPage() {
   }, []);
   React.useEffect(() => {
     api
-      .agents()
-      .then((items) => dispatch({ type: "catalogChanged", patch: { agents: items } }))
+      .chatAgentCatalog()
+      .then((catalog) => {
+        setGuestDefaultAgentKey(catalog.default_chat_agent ?? null);
+        dispatch({ type: "catalogChanged", patch: { agents: catalog.agents } });
+      })
       .catch(() => {
         /* Agent metadata is optional for rendering an existing conversation. */
       });
@@ -1613,7 +1648,8 @@ export default function ChatPage() {
             <DraftChat
               agents={chatAgents}
               profiles={profiles}
-              defaultAgentKey={agentFilter}
+              agentFilterKey={agentFilter}
+              configuredDefaultAgentKey={guestDefaultAgentKey}
               onStarted={(c, pending, select = true) => {
                 // Insert the new conversation immediately so `selected` resolves to
                 // it on this render (switching to ChatView right away, before the

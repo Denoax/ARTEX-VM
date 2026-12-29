@@ -90,6 +90,7 @@ Environment=ARTEX_JWT_KEY_DIR=/opt/artex/keys
 Environment=ARTEX_SANDBOX=off
 Environment=ARTEX_ALLOW_UNISOLATED=1
 Environment=ARTEX_GUEST_FULL_VM_TOOLS=1
+Environment=ARTEX_DEFAULT_CHAT_AGENT={config['agent_key']}
 Environment=ARTEX_PAM_ADMIN_USER={admin}
 Environment=ARTEX_PAM_SOCKET=/run/artex-pam/auth.sock
 Environment=ARTEX_LLM_PROVIDER=openai

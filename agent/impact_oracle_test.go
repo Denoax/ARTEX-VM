@@ -132,6 +132,10 @@ func TestImpactOracle(t *testing.T) {
 		{"file refused", "LFI", refuse, []citedExchange{cite("proof", at+"/../../etc/passwd", 404, "")}},
 		{"file refused, the claim is blind", "Blind LFI", doubt, []citedExchange{cite("proof", at+"/../../etc/passwd", 404, "")}},
 
+		{"node stack frame in error response", "CWE-209", ok, []citedExchange{cite("baseline", at, 200, "ok"), cite("proof", at+"/missing", 500, "Error: missing route\n    at serve (/juice-shop/build/routes/angular.js:18:18)")}},
+		{"bare 500 is no stack disclosure", "CWE-209", doubt, []citedExchange{cite("proof", at+"/missing", 500, "Internal Server Error")}},
+		{"stack only in baseline is no proof", "CWE-209", doubt, []citedExchange{cite("baseline", at, 500, "at serve (/juice-shop/build/routes/angular.js:18:18)"), cite("proof", at+"/missing", 500, "Internal Server Error")}},
+
 		{"another class", "NoSQL injection", ok, []citedExchange{cite("proof", at, 403, "")}},
 		{"two classes", "Open Redirect to XSS", ok, []citedExchange{cite("proof", at, 403, "")}},
 	} {

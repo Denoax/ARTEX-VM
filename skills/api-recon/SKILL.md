@@ -1,6 +1,6 @@
 ---
 name: api-recon
-description: Invoke this skill when collecting a website's API endpoints.
+description: Use for deep API inventory when the authorized target and request budget support the full multi-phase workflow. For bounded route triage, inspect observed HTML/JS and report partial coverage without loading this skill.
 ---
 
 # API Recon (frontend API reconnaissance)

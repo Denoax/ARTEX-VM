@@ -5,6 +5,19 @@ export interface AgentFilterConversation {
 
 export interface AgentFilterOption {
   key: string;
+  enabled?: boolean;
+}
+
+// A guest may configure a coding agent as the fresh-chat default. An explicit
+// sidebar filter still wins, and a missing or disabled default falls back to Auto.
+export function resolveDraftDefaultAgentKey(
+  filterKey: string | null,
+  configuredKey: string | null,
+  agents: readonly AgentFilterOption[],
+): string | null {
+  if (filterKey !== null) return filterKey;
+  if (!configuredKey) return null;
+  return agents.some((a) => a.key === configuredKey && a.enabled !== false) ? configuredKey : null;
 }
 
 // Keep the open conversation only when it still matches the active agent filter.

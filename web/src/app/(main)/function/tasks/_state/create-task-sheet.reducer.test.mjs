@@ -9,6 +9,14 @@ test("defaults to goal mode with web_api profile, coverage enabled, and turbo en
   assert.equal(initialCreateTaskSheetState.form.coverageProfile, "web_api");
   assert.equal(initialCreateTaskSheetState.form.coverageEnabled, true);
   assert.equal(initialCreateTaskSheetState.form.turbo, true);
+  assert.equal(initialCreateTaskSheetState.form.strictWebEvidence, false);
+});
+
+test("strict web evidence is opt-in and resets after task creation", () => {
+  const selected = reduce([{ type: "formFieldChanged", patch: { strictWebEvidence: true } }]);
+  assert.equal(selected.form.strictWebEvidence, true);
+  const reset = reduce([{ type: "taskCreated" }], selected);
+  assert.equal(reset.form.strictWebEvidence, false);
 });
 
 test("switching to coverage mode forces coverageEnabled on; disabling coverage resets mode to goal", () => {

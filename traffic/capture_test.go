@@ -706,3 +706,29 @@ func TestAdmitRejectsUnauthenticatedClients(t *testing.T) {
 		}
 	})
 }
+
+func TestAdmitUsesExactRegisteredPinFromBridgePeer(t *testing.T) {
+	tr, _ := openTraffic(t)
+	const peer = "172.30.234.1:43189"
+	key := connKey(peer)
+	connID := uuid.New()
+	tr.conns.Store(key, connID)
+	defer tr.conns.Delete(key)
+	defer tr.routes.Delete(connID)
+	pin := &upstreamRoute{taskID: "42"}
+	tr.pinned.Store(key, pin)
+	defer tr.pinned.Delete(key)
+	req := httptest.NewRequest(http.MethodGet, "http://target.example/", nil)
+	req.RemoteAddr = peer
+	if ok, err := tr.admit(httptest.NewRecorder(), req); !ok || err != nil {
+		t.Fatalf("exact bridge pin refused: ok=%v err=%v", ok, err)
+	}
+	if actual, ok := tr.routes.Load(connID); !ok || actual != pin {
+		t.Fatalf("bridge peer did not use the registered pin: %v", actual)
+	}
+	tr.routes.Delete(connID)
+	tr.pinned.Delete(key)
+	if ok, err := tr.admit(httptest.NewRecorder(), req); ok || err == nil {
+		t.Fatalf("unregistered bridge peer admitted: ok=%v err=%v", ok, err)
+	}
+}

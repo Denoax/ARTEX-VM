@@ -41,6 +41,46 @@ func callInsertAssets(t *testing.T, ts *ToolSet, payload any) map[string]any {
 	return out
 }
 
+func TestInsertAssetsBatchErrorStatus(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	ts := NewToolSet(nil, "")
+	ts.SetAssetStore(d.Assets(), d.Companies())
+	defer d.Exec(`DELETE FROM assets WHERE ip='198.51.100.251'`)
+
+	call := func(assets []any) (bool, map[string]any) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"assets": assets})
+		res, err := ts.insertAssets().Call(context.Background(), raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal([]byte(res.Flatten()), &out); err != nil {
+			t.Fatalf("unmarshal tool result: %v: %s", err, res.Flatten())
+		}
+		return res.IsError, out
+	}
+
+	invalid := map[string]any{"type": "endpoint", "url": "https://asset-error-test.invalid/api"}
+	failed, out := call([]any{invalid})
+	results, _ := out["results"].([]any)
+	errors, _ := out["errors"].([]any)
+	if !failed || len(results) != 0 || len(errors) != 1 {
+		t.Fatalf("all-error batch should be marked failed, got IsError=%v result=%v", failed, out)
+	}
+	if !strings.Contains(errors[0].(map[string]any)["error"].(string), "method is required") {
+		t.Fatalf("missing method error detail: %v", out)
+	}
+
+	failed, out = call([]any{map[string]any{"type": "ip", "ip": "198.51.100.251"}, invalid})
+	results, _ = out["results"].([]any)
+	errors, _ = out["errors"].([]any)
+	if failed || len(results) != 1 || len(errors) != 1 {
+		t.Fatalf("partial-success batch should remain success, got IsError=%v result=%v", failed, out)
+	}
+}
+
 // =====================================================================
 // TestInsertAssetsSubdomainSideEffects
 // subdomain insert → auto-creates root_domain + IP assets, IP binds the domain

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1056,6 +1057,9 @@ type steerHooks struct {
 	// budget meters this intent's run (nil = no budget). Once exhausted, every tool
 	// but the write-back ones is refused with the wrap-up instruction.
 	budget *agent.IntentMeter
+	// A strict web-evidence worker that promises to persist a result in text
+	// gets a bounded chance to make the actual graph write before it exits.
+	recoverPromisedWriteback bool
 }
 
 // Default number of reruns for idle turns (thinking only, neither body text nor tool
@@ -1078,6 +1082,28 @@ const defaultEmptyTurnNudges = 2
 // thinking-only is not empty. That layer also resends the whole prompt verbatim; for an idle turn dictated by the shape of the context, resending only makes the model think again. Here we append an instruction instead, letting it continue with the thinking it already produced — only a changed input gives reason for different behavior.
 const emptyTurnNudge = "[Idle-turn reminder] Your last turn produced only thinking — no body reply and no tool calls — " +
 	"so this turn yielded nothing. Execute the next step you just planned: either call a tool or write your conclusion. Do not repeat the thinking."
+
+const promisedWritebackNudge = "[Writeback reminder] Your last turn said you would record a fact or report a finding, but made no writeback tool call. Do not run more probes. Call record_fact for a tested result or blocker. Call report_finding only for a confirmed issue with a concrete observed_impact and real same-task proof traffic_refs. Then give a brief final summary."
+
+var promisedWritebackRe = regexp.MustCompile(`(?is)\b(?:let me|i(?:'ll| will| need to| should))\b.{0,120}\b(?:record_fact|report_finding|record (?:a|the|this) fact|report (?:a|the|this) finding)\b`)
+
+func isPromisedWritebackTurn(messages []llm.Message) bool {
+	for _, m := range slices.Backward(messages) {
+		if m.Role != llm.RoleAssistant {
+			continue
+		}
+		if len(m.ToolUses()) > 0 {
+			return false
+		}
+		body := strings.TrimSpace(m.Text())
+		if len(body) > 1000 {
+			body = body[len(body)-1000:]
+		}
+		match := promisedWritebackRe.FindString(strings.ToLower(body))
+		return match != "" && !strings.Contains(match, " not ") && !strings.Contains(match, " won't ")
+	}
+	return false
+}
 
 // isThinkingOnlyTurn reports whether the latest assistant turn produced neither
 // text nor a tool call — i.e. the model spent the whole round thinking.
@@ -1143,7 +1169,7 @@ func (h steerHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []s
 	}
 	// inner has already decided to hard-stop, or is already injecting its own rerun message → respect it and add nothing.
 	// limit<=0 = the user configured the "empty response retry count" as -1, i.e. explicitly disabled this layer.
-	if prevent || len(blocking) > 0 || h.nudges == nil || h.limit <= 0 || !isThinkingOnlyTurn(messages) {
+	if prevent || len(blocking) > 0 || h.nudges == nil || h.limit <= 0 {
 		return prevent, blocking, msg
 	}
 	// A refused turn is empty as well, but there the provider declined the request;
@@ -1152,6 +1178,17 @@ func (h steerHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []s
 	// refusal (terminalText) instead.
 	if stop := agent.LastStopReason(ctx); agent.IsRefusalStop(stop) {
 		log.Printf("[work %s] provider refused the turn (stop_reason=%s), not injecting an idle-turn rerun", h.label, stop)
+		return prevent, blocking, msg
+	}
+	if h.recoverPromisedWriteback && isPromisedWritebackTurn(messages) {
+		n := h.nudges.Add(1)
+		if n <= int64(h.limit) {
+			log.Printf("[work %s] text promised writeback without a tool call, injecting reminder (%d/%d)", h.label, n, h.limit)
+			return false, []string{promisedWritebackNudge}, ""
+		}
+		return prevent, blocking, msg
+	}
+	if !isThinkingOnlyTurn(messages) {
 		return prevent, blocking, msg
 	}
 	n := h.nudges.Add(1)
@@ -2389,14 +2426,19 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	// nudges deliberately sits outside the model_error rerun loop: the idle-turn rerun
 	// cap is a per-intent total, and one rerun round must not reset it back to zero.
+	strictWebEvidence := false
+	if launch, err := t.Store.LaunchOptions(workCtx); err == nil {
+		strictWebEvidence = launch.StrictWebEvidence
+	}
 	hooks := steerHooks{
-		inner:   t.Guard.Hooks(),
-		drain:   func() (string, bool) { return e.drainSteer(iid) },
-		warnFor: func(name string, input []byte) (string, bool) { return e.drainWarnForTool(iid, name, input) },
-		nudges:  &atomic.Int64{},
-		limit:   e.emptyTurnNudgeLimit(),
-		label:   label,
-		budget:  meter,
+		inner:                    t.Guard.Hooks(),
+		drain:                    func() (string, bool) { return e.drainSteer(iid) },
+		warnFor:                  func(name string, input []byte) (string, bool) { return e.drainWarnForTool(iid, name, input) },
+		nudges:                   &atomic.Int64{},
+		limit:                    e.emptyTurnNudgeLimit(),
+		label:                    label,
+		budget:                   meter,
+		recoverPromisedWriteback: strictWebEvidence && !hasChatMessage,
 	}
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	if wTaskID > 0 && e.m != nil && e.m.assets != nil {
